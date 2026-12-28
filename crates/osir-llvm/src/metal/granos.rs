@@ -106,7 +106,32 @@ fn de_constante(v: f32) -> Grano {
     (1..255).contains(&exp).then(|| exp - 127 - 23 + mantisa.trailing_zeros() as i32)
 }
 
-/// Una lectura de un slice de `float`, comprobada o no.
+/// Si `e` es un carril de una lectura vectorizada `osir_lN.{x,y,z,w}`, devuelve `(osir_lN, carril)`.
+fn lectura_vec4_carril(e: &str) -> Option<(&str, &str)> {
+    let e = pelado(e);
+    let r = e.strip_prefix("osir_l")?;
+    let n = r.len() - r.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if n == 0 {
+        return None;
+    }
+    let carril = &r[n..];
+    matches!(carril, ".x" | ".y" | ".z" | ".w").then_some((&e[..6 + n], carril))
+}
+
+/// Reconoce `const auto osir_lN = osir_lee4(...);` y devuelve `osir_lN`.
+fn decl_lee4(l: &str) -> Option<&str> {
+    let rest = l.strip_prefix("const auto ")?.strip_suffix(';')?;
+    let (nombre, rhs) = rest.split_once('=')?;
+    let nombre = nombre.trim();
+    let r = nombre.strip_prefix("osir_l")?;
+    if r.is_empty() || !r.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (f, _) = llamada(rhs.trim())?;
+    (f == "osir_lee4").then_some(nombre)
+}
+
+/// Una lectura de un slice de `float`, comprobada o no, o un carril de `osir_lee4`.
 fn lectura(e: &str) -> bool {
     let e = pelado(e);
     let lee = |e: &str| {
@@ -114,7 +139,7 @@ fn lectura(e: &str) -> bool {
         let n = r.len() - r.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         n > 0 && r[n..].starts_with('[') && cierre(&r[n..]) == Some(r.len() - n - 1)
     };
-    lee(e) || ramas(e).is_some_and(|(a, b)| lee(pelado(a)) && pelado(b) == "float()")
+    lee(e) || lectura_vec4_carril(e).is_some() || ramas(e).is_some_and(|(a, b)| lee(pelado(a)) && pelado(b) == "float()")
 }
 
 /// Un temporal: su tipo y las líneas que le dan valor.
@@ -192,9 +217,20 @@ impl<'a> Granos<'a> {
         self.temporales.get(n).is_some_and(|t| t.ty == "float")
     }
 
-    /// Un temporal que solo guarda una lectura.
+    /// Un temporal que solo guarda lecturas (una por rama si hay versión vectorizada) o reinterpretaciones `as_type<float>`.
     fn es_lectura(&self, n: &str) -> bool {
-        self.temporales.get(n).is_some_and(|t| t.ty == "float" && matches!(&t.valores[..], [(_, e)] if lectura(e)))
+        self.temporales
+            .get(n)
+            .is_some_and(|t| t.ty == "float" && !t.valores.is_empty() && t.valores.iter().all(|(_, e)| lectura(e) || self.lectura_bits(e)))
+    }
+
+    /// Reinterpretación `as_type<float>(t)` sobre un temporal `uint` (p. ej., `bf16` desplazado a `f32`).
+    /// Excluye `... | osir_z` para no interferir con los valores opacos de `de`.
+    fn lectura_bits(&self, e: &str) -> bool {
+        let Some(("as_type<float>", args)) = llamada(pelado(e)) else { return false };
+        let [x] = args.as_slice() else { return false };
+        let x = pelado(x);
+        temporal(x).filter(|n| n.len() == x.len()).is_some_and(|n| self.temporales.get(n).is_some_and(|t| t.ty == "uint"))
     }
 
     /// Grano del resultado de la operación `f` del preludio y si no hace falta comprobarla.
@@ -383,20 +419,149 @@ fn quita(cuerpo: &str, capturas: &HashSet<String>, menor: i32) -> Option<String>
         }
     }
     let mira = |n: &str| format!("osir_leido = min(osir_leido, osir_mag({n}) - 1u);");
-    let mut leidas: Vec<(usize, &String)> =
-        vistos.iter().filter(|n| g.es_lectura(n)).map(|n| (g.temporales[n].valores[0].0, n)).collect();
+    let mut leidas: Vec<(usize, &String)> = vistos
+        .iter()
+        .filter(|n| g.es_lectura(n))
+        .flat_map(|n| g.temporales[n].valores.iter().map(move |(i, _)| (*i, n)))
+        .collect();
     leidas.sort_unstable();
-    for (i, n) in leidas.into_iter().rev() {
+    // Si los 4 carriles `float` de un `const auto osir_lN = osir_lee4(...);` se usan en el mismo
+    // bloque, se sustituyen las 4 llamadas escalares a `osir_mag` por una sola `osir_leido4`.
+    let es_leida: HashMap<usize, &String> = leidas.iter().copied().collect();
+    let mut ambito: Vec<HashMap<String, usize>> = vec![HashMap::new()];
+    let mut lee4_de: HashMap<usize, (usize, String, u8)> = HashMap::new();
+    let mut asign_a_decl: HashMap<usize, usize> = HashMap::new();
+    for (i, l) in lineas.iter().enumerate() {
+        let lt = l.trim();
+        if let Some(vec_name) = decl_lee4(lt) {
+            let depth = ambito.len();
+            if let Some(top) = ambito.last_mut() {
+                top.insert(vec_name.to_string(), i);
+            }
+            lee4_de.insert(i, (depth, vec_name.to_string(), 0));
+        } else if let Some(n) = es_leida.get(&i) {
+            if let Some((_, expr)) = g.temporales[n.as_str()].valores.iter().find(|(li, _)| *li == i) {
+                if let Some((vec_name, carril)) = lectura_vec4_carril(expr) {
+                    let bit = match carril {
+                        ".x" => 1u8,
+                        ".y" => 2u8,
+                        ".z" => 4u8,
+                        ".w" => 8u8,
+                        _ => 0u8,
+                    };
+                    if let Some(&decl_idx) = ambito.last().and_then(|m| m.get(vec_name)) {
+                        if let Some((depth, _, mask)) = lee4_de.get_mut(&decl_idx) {
+                            if *depth == ambito.len() {
+                                *mask |= bit;
+                                asign_a_decl.insert(i, decl_idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for c in l.chars() {
+            match c {
+                '{' => ambito.push(HashMap::new()),
+                '}' => {
+                    if ambito.len() > 1 {
+                        ambito.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut inserciones: Vec<(usize, String)> = Vec::new();
+    for (&decl_idx, &(_, ref vec_name, mask)) in &lee4_de {
+        if mask == 0b1111 {
+            pone += u32::from(en_bucle[decl_idx]);
+            let ind: String = lineas[decl_idx].chars().take_while(|c| *c == '\t').collect();
+            inserciones.push((decl_idx, format!("{ind}osir_leido = min(osir_leido, osir_leido4({vec_name}));")));
+        }
+    }
+    for (i, n) in leidas {
+        if asign_a_decl.get(&i).and_then(|d| lee4_de.get(d)).is_some_and(|(_, _, mask)| *mask == 0b1111) {
+            continue;
+        }
         pone += u32::from(en_bucle[i]);
         let ind: String = lineas[i].chars().take_while(|c| *c == '\t').collect();
-        salen.insert(i + 1, format!("{ind}{}", mira(n)));
+        inserciones.push((i, format!("{ind}{}", mira(n))));
+    }
+    inserciones.sort_unstable_by_key(|(i, _)| std::cmp::Reverse(*i));
+    for (i, linea) in inserciones {
+        salen.insert(i + 1, linea);
     }
     let mut fuera: Vec<&String> = vistos.iter().filter(|n| capturas.contains(*n)).collect();
     fuera.sort_unstable();
     for n in fuera {
         salen.insert(0, format!("\t\t{}", mira(n)));
     }
-    (quita > pone).then(|| salen.join("\n"))
+    if quita <= pone {
+        return None;
+    }
+    pliega_simd_sum(&mut salen);
+    Some(salen.join("\n"))
+}
+
+/// Reconoce `for (uint o = 16u; o > 0u; o >>= 1u) {` y devuelve `o`.
+fn cabecera_mariposa(l: &str) -> Option<&str> {
+    let r = l.strip_prefix("for (uint ")?.strip_suffix(" >>= 1u) {")?;
+    let (o, r) = r.split_once(" = 16u; ")?;
+    let (o2, o3) = r.split_once(" > 0u; ")?;
+    (!o.is_empty() && o == o2 && o == o3 && o.chars().all(is_ident)).then_some(o)
+}
+
+/// Reconoce el par `const float tmp = osir_shfl_xor(acc, o);` seguido de `acc = (acc + tmp);`.
+fn par_suma_shfl(l1: &str, l2: Option<&str>, o: &str) -> Option<String> {
+    let l2 = l2?;
+    let (tmp, rhs) = l1.strip_prefix("const float ")?.strip_suffix(';')?.split_once('=')?;
+    let tmp = tmp.trim();
+    if tmp.is_empty() || !tmp.chars().all(is_ident) {
+        return None;
+    }
+    let (f, args) = llamada(rhs.trim())?;
+    let [acc, paso] = args.as_slice() else { return None };
+    if f != "osir_shfl_xor" || *paso != o || acc.is_empty() || !acc.chars().all(is_ident) {
+        return None;
+    }
+    (l2 == format!("{acc} = ({acc} + {tmp});")).then(|| (*acc).to_string())
+}
+
+/// En el camino rápido (sin comprobación de subnormales), sustituye la mariposa de 5 pasos
+/// con `osir_shfl_xor` y suma de `float` por `simd_sum`.
+fn pliega_simd_sum(lineas: &mut Vec<String>) {
+    let mut i = 0;
+    while i < lineas.len() {
+        let Some(o) = cabecera_mariposa(lineas[i].trim()) else {
+            i += 1;
+            continue;
+        };
+        let ind: String = lineas[i].chars().take_while(|c| *c == '\t').collect();
+        let mut j = i + 1;
+        let mut accs = Vec::new();
+        let mut ok = true;
+        while j < lineas.len() && lineas[j].trim() != "}" {
+            let Some(acc) = par_suma_shfl(lineas[j].trim(), lineas.get(j + 1).map(|s| s.trim()), o) else {
+                ok = false;
+                break;
+            };
+            if accs.contains(&acc) {
+                ok = false;
+                break;
+            }
+            accs.push(acc);
+            j += 2;
+        }
+        if ok && !accs.is_empty() && j < lineas.len() && lineas[j].trim() == "}" {
+            let nuevas: Vec<String> = accs.into_iter().map(|a| format!("{ind}{a} = simd_sum({a});")).collect();
+            let n = nuevas.len();
+            lineas.splice(i..=j, nuevas);
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -441,6 +606,33 @@ mod tests {
     }
 
     #[test]
+    fn bf16_as_type_float_se_comprueba_como_lectura() {
+        let cuerpo = [
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tfor (uint t2 = 0u; t2 < cap3; ++t2) {",
+            "\t\t\tconst uint t3 = static_cast<uint>(sl1[t2]);",
+            "\t\t\tconst uint t4 = (t3 << 16u);",
+            "\t\t\tconst float t5 = as_type<float>(t4);",
+            "\t\t\tconst float t6 = sl0[t2];",
+            "\t\t\tt1 = osir_fma(t5, t6, t1, sub);",
+            "\t\t}",
+        ];
+        let (s, duda) = sin_sobras(&cuerpo.join("\n"), &HashSet::new()).unwrap();
+        assert!(s.contains("t1 = fma(t5, t6, t1);") && !s.contains("sub)"), "{s}");
+        assert!(s.contains("osir_mag(t5) - 1u") && s.contains("osir_mag(t6) - 1u"), "{s}");
+        assert_eq!(duda, format!("sub != 0u || osir_leido < {}u", f32::powi(2.0, -40).to_bits() - 1));
+
+        // Un valor opaco (`... | osir_z`) no debe clasificarse como lectura `bf16`.
+        let opaco = [
+            "\t\tconst float t3 = as_type<float>(as_type<uint>(cap0) | osir_z);",
+            "\t\tconst float t4 = osir_add(t3, 1.0f, sub);",
+        ];
+        let caps = HashSet::from(["cap0".to_string()]);
+        let g = Granos::lee(&opaco, &caps, -63).unwrap();
+        assert!(!g.es_lectura("t3"));
+    }
+
+    #[test]
     fn tres_factores_leidos_son_demasiados() {
         let s = sin(&[
             "\t\tfloat t1 = 0.0f;",
@@ -478,5 +670,174 @@ mod tests {
         }
         assert_eq!(de_constante(1e-40), None);
         assert_eq!(de_constante(f32::INFINITY), None);
+    }
+
+    #[test]
+    fn mariposa_float_se_pliega_en_simd_sum() {
+        let s = sin(&[
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tfloat t2 = 0.0f;",
+            "\t\tfor (uint t3 = 0u; t3 < cap3; ++t3) {",
+            "\t\t\tconst float t4 = sl0[t3];",
+            "\t\t\tconst float t5 = sl1[t3];",
+            "\t\t\tt1 = osir_fma(t4, t5, t1, sub);",
+            "\t\t\tt2 = osir_fma(t4, t5, t2, sub);",
+            "\t\t}",
+            "\t\tfor (uint t6 = 16u; t6 > 0u; t6 >>= 1u) {",
+            "\t\t\tconst float t7 = osir_shfl_xor(t1, t6);",
+            "\t\t\tt1 = osir_add(t1, t7, sub);",
+            "\t\t\tconst float t8 = osir_shfl_xor(t2, t6);",
+            "\t\t\tt2 = osir_add(t2, t8, sub);",
+            "\t\t}",
+        ])
+        .unwrap();
+        assert!(s.contains("\t\tt1 = simd_sum(t1);\n\t\tt2 = simd_sum(t2);"), "{s}");
+        assert!(!s.contains("osir_shfl_xor"), "{s}");
+
+        // Una reducción parcial de 4 carriles no debe plegarse a `simd_sum`.
+        let parcial = sin(&[
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tfor (uint t2 = 0u; t2 < cap3; ++t2) {",
+            "\t\t\tconst float t3 = sl0[t2];",
+            "\t\t\tt1 = osir_fma(t3, t3, t1, sub);",
+            "\t\t}",
+            "\t\tfor (uint t4 = 1u; t4 < 4u; t4 <<= 1u) {",
+            "\t\t\tconst float t5 = osir_shfl_xor(t1, t4);",
+            "\t\t\tt1 = osir_add(t1, t5, sub);",
+            "\t\t}",
+        ])
+        .unwrap();
+        assert!(!parcial.contains("simd_sum") && parcial.contains("osir_shfl_xor(t1, t4)"), "{parcial}");
+
+        // Si la mariposa conserva `osir_add`, no se toca.
+        let mut lineas = vec![
+            "\t\tfor (uint t6 = 16u; t6 > 0u; t6 >>= 1u) {".to_string(),
+            "\t\t\tconst float t7 = osir_shfl_xor(t1, t6);".to_string(),
+            "\t\t\tt1 = osir_add(t1, t7, sub);".to_string(),
+            "\t\t}".to_string(),
+        ];
+        pliega_simd_sum(&mut lineas);
+        assert!(lineas.iter().any(|l| l.contains("osir_add")), "{lineas:?}");
+
+        // Acumulador duplicado en el mismo bucle no debe plegarse.
+        let mut dup = vec![
+            "\t\tfor (uint t6 = 16u; t6 > 0u; t6 >>= 1u) {".to_string(),
+            "\t\t\tconst float t7 = osir_shfl_xor(t1, t6);".to_string(),
+            "\t\t\tt1 = (t1 + t7);".to_string(),
+            "\t\t\tconst float t8 = osir_shfl_xor(t1, t6);".to_string(),
+            "\t\t\tt1 = (t1 + t8);".to_string(),
+            "\t\t}".to_string(),
+        ];
+        pliega_simd_sum(&mut dup);
+        assert!(dup.iter().any(|l| l.contains("osir_shfl_xor")), "{dup:?}");
+    }
+
+    #[test]
+    fn vec4_lectura_en_ambas_ramas_inserta_osir_mag() {
+        let cuerpo = [
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tif ((((ulong)(const device void*)(sl0) + 4ul * (cap0)) & 15ul) == 0ul) {",
+            "\t\t\tfor (uint t2 = 0u; t2 < cap3; t2 += 32u) {",
+            "\t\t\t\tconst auto osir_l0 = osir_lee4(sl0 + (t2 + 0ul));",
+            "\t\t\t\tconst float t3 = osir_l0.x;",
+            "\t\t\t\tconst float t4 = osir_l0.y;",
+            "\t\t\t\tconst float t5 = osir_l0.z;",
+            "\t\t\t\tconst float t6 = osir_l0.w;",
+            "\t\t\t\tconst float t7 = sl1[t2];",
+            "\t\t\t\tt1 = osir_fma(t3, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t4, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t5, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t6, t7, t1, sub);",
+            "\t\t\t}",
+            "\t\t} else {",
+            "\t\t\tfor (uint t2 = 0u; t2 < cap3; t2 += 32u) {",
+            "\t\t\t\tconst float t3 = sl0[t2];",
+            "\t\t\t\tconst float t4 = sl0[t2];",
+            "\t\t\t\tconst float t5 = sl0[t2];",
+            "\t\t\t\tconst float t6 = sl0[t2];",
+            "\t\t\t\tconst float t7 = sl1[t2];",
+            "\t\t\t\tt1 = osir_fma(t3, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t4, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t5, t7, t1, sub);",
+            "\t\t\t\tt1 = osir_fma(t6, t7, t1, sub);",
+            "\t\t\t}",
+            "\t\t}",
+            "\t\tfor (uint t8 = 16u; t8 > 0u; t8 >>= 1u) {",
+            "\t\t\tconst float t9 = osir_shfl_xor(t1, t8);",
+            "\t\t\tt1 = osir_add(t1, t9, sub);",
+            "\t\t}",
+        ];
+        let (s, duda) = sin_sobras(&cuerpo.join("\n"), &HashSet::new()).unwrap();
+        assert!(!s.contains("osir_fma(") && s.contains("t1 = fma(t3, t7, t1);"), "{s}");
+        assert!(s.contains("t1 = simd_sum(t1);") && !s.contains("osir_shfl_xor"), "{s}");
+        assert_eq!(s.matches("osir_leido = min(osir_leido, osir_leido4(osir_l0));").count(), 1, "{s}");
+        for v in ["t3", "t4", "t5", "t6"] {
+            let cuenta = s.matches(&format!("osir_mag({v}) - 1u")).count();
+            assert_eq!(cuenta, 1, "se esperaba un `osir_mag({v})` solo en la rama escalar:\n{s}");
+        }
+        assert_eq!(s.matches("osir_mag(t7) - 1u").count(), 2, "se esperaban dos `osir_mag(t7)` en ambas ramas:\n{s}");
+        assert_eq!(duda, format!("sub != 0u || osir_leido < {}u", f32::powi(2.0, -40).to_bits() - 1));
+    }
+
+    #[test]
+    fn vec4_dos_grupos_parcial_y_uint4() {
+        let dos = [
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tfor (uint t2 = 0u; t2 < cap3; t2 += 8u) {",
+            "\t\t\tconst auto osir_l9 = osir_lee4(sl1 + t2);",
+            "\t\t\tconst uint t10 = osir_l9.x;",
+            "\t\t\tconst uint t11 = osir_l9.y;",
+            "\t\t\tconst uint t12 = osir_l9.z;",
+            "\t\t\tconst uint t13 = osir_l9.w;",
+            "\t\t\tconst auto osir_l3 = osir_lee4(sl0 + (t2 + 0ul));",
+            "\t\t\tconst float t14 = osir_l3.x;",
+            "\t\t\tconst float t15 = osir_l3.y;",
+            "\t\t\tconst float t16 = osir_l3.z;",
+            "\t\t\tconst float t17 = osir_l3.w;",
+            "\t\t\tconst auto osir_l4 = osir_lee4(sl0 + (t2 + 4ul));",
+            "\t\t\tconst float t18 = osir_l4.x;",
+            "\t\t\tconst float t19 = osir_l4.y;",
+            "\t\t\tconst float t20 = osir_l4.z;",
+            "\t\t\tconst float t21 = osir_l4.w;",
+            "\t\t\tconst float t22 = static_cast<float>(t10);",
+            "\t\t\tconst float t23 = static_cast<float>(t11);",
+            "\t\t\tconst float t24 = static_cast<float>(t12);",
+            "\t\t\tconst float t25 = static_cast<float>(t13);",
+            "\t\t\tt1 = osir_fma(t14, t22, t1, sub);",
+            "\t\t\tt1 = osir_fma(t15, t23, t1, sub);",
+            "\t\t\tt1 = osir_fma(t16, t24, t1, sub);",
+            "\t\t\tt1 = osir_fma(t17, t25, t1, sub);",
+            "\t\t\tt1 = osir_fma(t18, t22, t1, sub);",
+            "\t\t\tt1 = osir_fma(t19, t23, t1, sub);",
+            "\t\t\tt1 = osir_fma(t20, t24, t1, sub);",
+            "\t\t\tt1 = osir_fma(t21, t25, t1, sub);",
+            "\t\t}",
+        ];
+        let (s, duda) = sin_sobras(&dos.join("\n"), &HashSet::new()).unwrap();
+        assert_eq!(s.matches("osir_leido = min(osir_leido, osir_leido4(osir_l3));").count(), 1, "{s}");
+        assert_eq!(s.matches("osir_leido = min(osir_leido, osir_leido4(osir_l4));").count(), 1, "{s}");
+        assert!(!s.contains("osir_leido4(osir_l9)"), "no debe comprobar lecturas uint4:\n{s}");
+        assert!(!s.contains("osir_mag("), "no deben quedar osir_mag escalares:\n{s}");
+        assert_eq!(duda, format!("sub != 0u || osir_leido < {}u", f32::powi(2.0, -103).to_bits() - 1));
+
+        // Un `osir_lee4` con menos de 4 carriles usados mantiene comprobaciones escalares.
+        let parcial = [
+            "\t\tfloat t1 = 0.0f;",
+            "\t\tfor (uint t2 = 0u; t2 < cap3; t2 += 4u) {",
+            "\t\t\tconst auto osir_l0 = osir_lee4(sl0 + (t2 + 0ul));",
+            "\t\t\tconst float t3 = osir_l0.x;",
+            "\t\t\tconst float t4 = osir_l0.y;",
+            "\t\t\tconst float t5 = osir_l0.z;",
+            "\t\t\tconst float t6 = sl1[t2];",
+            "\t\t\tt1 = osir_fma(t3, t6, t1, sub);",
+            "\t\t\tt1 = osir_fma(t4, t6, t1, sub);",
+            "\t\t\tt1 = osir_fma(t5, t6, t1, sub);",
+            "\t\t}",
+        ];
+        let (sp, _) = sin_sobras(&parcial.join("\n"), &HashSet::new()).unwrap();
+        assert!(!sp.contains("osir_leido4("), "no debe plegar lectura parcial:\n{sp}");
+        for v in ["t3", "t4", "t5", "t6"] {
+            assert_eq!(sp.matches(&format!("osir_mag({v}) - 1u")).count(), 1, "{sp}");
+        }
     }
 }

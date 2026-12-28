@@ -137,6 +137,36 @@ impl Registros {
     }
 }
 
+/// Qué tamaños de `POR_HILO` pueden coincidir con los bloques leídos del `par_blocks`.
+/// Si algún bloque leído tiene tamaño constante, solo ese `POR_HILO` puede encajar (o ninguno
+/// si difieren o quedan fuera de `{32, 64, 128, 256}`, evitando ramas muertas y presión extra
+/// de registros). Si todos son dinámicos, se emiten los cuatro.
+fn por_hilo_para(b: &Bucle, leidos: &HashSet<String>) -> &'static [u32] {
+    let mut constante: Option<u64> = None;
+    let mut hay = false;
+    for o in b.outs.iter().filter(|o| leidos.contains(&o.slice_var)) {
+        hay = true;
+        if let Expr::Lit(Literal::UInt(w), _) = o.size {
+            match constante {
+                None => constante = Some(w),
+                Some(prev) if prev == w => {}
+                Some(_) => return &[],
+            }
+        }
+    }
+    if !hay {
+        return &[];
+    }
+    match constante {
+        None => &POR_HILO,
+        Some(32) => &POR_HILO[0..1],
+        Some(64) => &POR_HILO[1..2],
+        Some(128) => &POR_HILO[2..3],
+        Some(256) => &POR_HILO[3..4],
+        Some(_) => &[],
+    }
+}
+
 impl FnLowerer<'_> {
     /// Las versiones en registros del cuerpo que `k` acaba de traducir, o vacío si no se puede.
     pub(super) fn en_registros(&self, k: &mut KernelBuilder, b: &Bucle) -> String {
@@ -197,15 +227,26 @@ impl FnLowerer<'_> {
             return String::new();
         }
         let solo_raices = suyos_vars.iter().all(|v| raiz_vars.contains(v.as_str()));
-        let por_hilo_lista: Vec<u32> = POR_HILO
-            .into_iter()
+        let candidatos = if solo_raices { por_hilo_para(b, &leidos) } else { &POR_HILO };
+        let por_hilo_lista: Vec<u32> = candidatos
+            .iter()
+            .copied()
             .filter(|&j| suyos_vars.len() == 1 || suyos_vars.len() * (j as usize) <= 16)
             .collect();
+        if por_hilo_lista.is_empty() {
+            return String::new();
+        }
         let hechas = por_hilo_lista
             .into_iter()
             .map(|j| k.version_en_registros(j, &suyos_vars, if solo_raices { 0 } else { cut }, b))
             .collect::<MResult<Vec<_>>>();
-        hechas.map(|v| v.concat()).unwrap_or_default()
+        match hechas {
+            Ok(v) if !v.is_empty() && solo_raices => {
+                format!("\t{}\n", v.iter().map(|s| s.trim()).collect::<Vec<_>>().join(" else "))
+            }
+            Ok(v) => v.concat(),
+            Err(_) => String::new(),
+        }
     }
 }
 
@@ -437,8 +478,12 @@ impl KernelBuilder<'_> {
         self.push(format!("if (!simd_any(sub != 0u || osir_leido < {}u)) {{", (((127 + LEIDO) as u32) << 23) - 1));
         self.depth += 1;
         for buf in suyos.iter().filter(|s| escritos.contains(*s)) {
-            self.push(DESENROLLA);
-            self.push(format!("for (uint osir_u = 0u; osir_u < {j}u; ++osir_u) {{ {buf}[osir_u * 32u + osir_lane] = {buf}_r[osir_u]; }}"));
+            if j == 1 {
+                self.push(format!("{buf}[osir_lane] = {buf}_r[0];"));
+            } else {
+                self.push(DESENROLLA);
+                self.push(format!("for (uint osir_u = 0u; osir_u < {j}u; ++osir_u) {{ {buf}[osir_u * 32u + osir_lane] = {buf}_r[osir_u]; }}"));
+            }
         }
         self.push("osir_hecho = true;");
         self.depth -= 1;
@@ -468,9 +513,14 @@ impl KernelBuilder<'_> {
         let faltan: Vec<String> = regs.llenos.iter_mut().filter(|(_, l)| !**l).map(|(b, l)| (*l = true, b.clone()).1).collect();
         for buf in faltan {
             let f32_ = self.bloques.as_ref().is_some_and(|b| b.de.values().any(|(n, t)| *n == buf && is_f32(t)));
-            let mira = if f32_ { format!(" osir_leido = min(osir_leido, osir_mag({buf}_r[osir_u]) - 1u);") } else { String::new() };
-            self.push(DESENROLLA);
-            self.push(format!("for (uint osir_u = 0u; osir_u < {j}u; ++osir_u) {{ {buf}_r[osir_u] = {buf}[osir_u * 32u + osir_lane];{mira} }}"));
+            if j == 1 {
+                let mira = if f32_ { format!(" osir_leido = min(osir_leido, osir_mag({buf}_r[0]) - 1u);") } else { String::new() };
+                self.push(format!("{buf}_r[0] = {buf}[osir_lane];{mira}"));
+            } else {
+                let mira = if f32_ { format!(" osir_leido = min(osir_leido, osir_mag({buf}_r[osir_u]) - 1u);") } else { String::new() };
+                self.push(DESENROLLA);
+                self.push(format!("for (uint osir_u = 0u; osir_u < {j}u; ++osir_u) {{ {buf}_r[osir_u] = {buf}[osir_u * 32u + osir_lane];{mira} }}"));
+            }
         }
     }
 
@@ -615,10 +665,17 @@ impl KernelBuilder<'_> {
         }
         let (u, d) = (self.fresh(), self.fresh());
         let antes = std::mem::take(&mut self.lines);
-        self.push(DESENROLLA);
-        self.push(format!("for (uint {u} = 0u; {u} < {j}u; ++{u}) {{"));
-        self.depth += 1;
-        self.push(format!("const {it} {d} = static_cast<{it}>({u} * 32u + osir_lane);"));
+        if j == 1 {
+            self.push("{");
+            self.depth += 1;
+            self.push(format!("const uint {u} = 0u;"));
+            self.push(format!("const {it} {d} = static_cast<{it}>(osir_lane);"));
+        } else {
+            self.push(DESENROLLA);
+            self.push(format!("for (uint {u} = 0u; {u} < {j}u; ++{u}) {{"));
+            self.depth += 1;
+            self.push(format!("const {it} {d} = static_cast<{it}>({u} * 32u + osir_lane);"));
+        }
         self.pon_cota(&d, "0ul".into(), format!("{}ul", 32 * j - 1));
         self.locals.insert(idx_var.to_string(), (d.clone(), idx_ty.clone()));
         let regs = self.regs().expect("registros");
@@ -1290,7 +1347,7 @@ fn suma(e: &str) -> bool {
 }
 
 /// ¿Es `e` el índice `idx` del bucle de `cuerpo`, quizá con otro ancho?
-fn es_la_vuelta(m: &Module, cuerpo: RegionId, idx: &str, e: &Expr) -> bool {
+pub(super) fn es_la_vuelta(m: &Module, cuerpo: RegionId, idx: &str, e: &Expr) -> bool {
     let Expr::Var(v) = e else { return false };
     v == idx
         || m.region(cuerpo).nodes.iter().any(|n| {
@@ -1298,4 +1355,151 @@ fn es_la_vuelta(m: &Module, cuerpo: RegionId, idx: &str, e: &Expr) -> bool {
             n.bindings.first() == Some(v)
                 && matches!(&n.kind, NodeKind::Cast { target_ty: TypeExpr::Int { width, .. }, value } if int_bits(*width) >= 32 && es_la_vuelta(m, cuerpo, idx, value))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_out(slice_var: &str, size: Expr) -> BlockOut {
+        BlockOut {
+            region: "R".into(),
+            block: "B".into(),
+            slice: Expr::Var("y".into()),
+            state: Expr::Var("sy".into()),
+            size,
+            slice_var: slice_var.into(),
+            state_var: format!("{slice_var}_s"),
+        }
+    }
+
+    fn lit_u64(n: u64) -> Expr {
+        Expr::Lit(Literal::UInt(n), Some(TypeExpr::u64_wrap()))
+    }
+
+    #[test]
+    fn por_hilo_especializa_tamanos_constantes() {
+        let r = RegionId(0);
+        let mut leidos = HashSet::new();
+        leidos.insert("b0".into());
+
+        // `head_dim = 128` -> solo `POR_HILO = 4`.
+        let outs_128 = [mk_out("b0", lit_u64(128))];
+        let b128 = Bucle { count: &lit_u64(1), outs: &outs_128, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&b128, &leidos), &[4]);
+
+        // Bloque de 64 elementos -> solo `POR_HILO = 2`.
+        let outs_64 = [mk_out("b0", lit_u64(64))];
+        let b64 = Bucle { count: &lit_u64(1), outs: &outs_64, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&b64, &leidos), &[2]);
+
+        // Tamaño fuera de {32, 64, 128, 256} (p. ej. 6656) -> ninguna versión muerta.
+        let outs_6656 = [mk_out("b0", lit_u64(6656))];
+        let b6656 = Bucle { count: &lit_u64(1), outs: &outs_6656, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&b6656, &leidos), &[]);
+
+        // Dos bloques leídos con distinto tamaño constante -> ninguna versión en registros.
+        leidos.insert("b1".into());
+        let outs_mix = [mk_out("b0", lit_u64(64)), mk_out("b1", lit_u64(128))];
+        let bmix = Bucle { count: &lit_u64(1), outs: &outs_mix, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&bmix, &leidos), &[]);
+
+        // Uno constante (128) y otro dinámico (`dk`) -> solo puede encajar `POR_HILO = 4`.
+        let outs_parcial = [mk_out("b0", lit_u64(128)), mk_out("b1", Expr::Var("dk".into()))];
+        let bparcial = Bucle { count: &lit_u64(1), outs: &outs_parcial, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&bparcial, &leidos), &[4]);
+
+        // Todos dinámicos -> mantiene `[1, 2, 4, 8]`.
+        let outs_din = [mk_out("b0", Expr::Var("dk".into())), mk_out("b1", Expr::Var("dk".into()))];
+        let bdin = Bucle { count: &lit_u64(1), outs: &outs_din, idx_var: "g", body: r };
+        assert_eq!(por_hilo_para(&bdin, &leidos), &POR_HILO);
+    }
+
+    #[test]
+    fn emite_solo_version_en_registros_de_128_y_sin_bucle_para_32() {
+        let sp = Span::default();
+        let var = |s: &str| Expr::Var(s.to_string());
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let u64_t = TypeExpr::u64_wrap();
+        let sl = |reg: &str| TypeExpr::Slice { region: reg.into(), cap: CapMode::Mut, elem: Box::new(f32_ieee.clone()) };
+
+        let emitir = |tam: u64| -> String {
+            let mut m = Module::new("r_emit".into(), 1);
+            let idx = Expr::Index(Box::new(var("sb")), Box::new(var("i")));
+            let pf_body = m.alloc_region(Region {
+                nodes: Vec::new(),
+                hints: Vec::new(),
+                term: Terminator::Yield(vec![(None, idx)]),
+                term_at: WrittenAt::default(),
+            });
+            let pf = m.alloc_node(Node {
+                bindings: vec!["s1".into()],
+                kind: NodeKind::ParFor {
+                    out_region: "B".into(),
+                    out_slice: var("sb"),
+                    out_state: var("s0"),
+                    idx_var: "i".into(),
+                    body: pf_body,
+                },
+                span: sp,
+            });
+            let body = m.alloc_region(Region {
+                nodes: vec![pf],
+                hints: Vec::new(),
+                term: Terminator::Yield(vec![(None, var("s1"))]),
+                term_at: WrittenAt::default(),
+            });
+            let fn_body = m.alloc_region(Region {
+                nodes: Vec::new(),
+                hints: Vec::new(),
+                term: Terminator::Return(vec![var("t0")]),
+                term_at: WrittenAt::default(),
+            });
+            let params = vec![
+                ("s".into(), sl("R")),
+                ("t0".into(), TypeExpr::StateToken("R".into())),
+                ("n".into(), u64_t.clone()),
+            ];
+            let types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+            let func = FnDecl {
+                name: "prueba_regs".into(),
+                region_params: vec!["R".into()],
+                params,
+                returns: vec![(None, TypeExpr::StateToken("R".into()))],
+                where_clauses: Vec::new(),
+                body: fn_body,
+                span: sp,
+            };
+            let outs = vec![BlockOut {
+                region: "R".into(),
+                block: "B".into(),
+                slice: var("s"),
+                state: var("t0"),
+                size: lit_u64(tam),
+                slice_var: "sb".into(),
+                state_var: "s0".into(),
+            }];
+            block_loop(&m, &func, &Bucle { count: &var("n"), outs: &outs, idx_var: "g", body }, &types)
+                .expect("bucle en registros")
+                .src
+        };
+
+        let s128 = emitir(128);
+        assert!(s128.contains("blk0_len == 128ul"), "{s128}");
+        assert!(!s128.contains("blk0_len == 32ul"), "{s128}");
+        assert!(!s128.contains("blk0_len == 64ul"), "{s128}");
+        assert!(!s128.contains("blk0_len == 256ul"), "{s128}");
+        assert!(s128.contains(DESENROLLA), "{s128}");
+        assert!(s128.contains("float blk0_r[4];"), "{s128}");
+
+        let s32 = emitir(32);
+        assert!(s32.contains("blk0_len == 32ul"), "{s32}");
+        assert!(!s32.contains("blk0_len == 128ul"), "{s32}");
+        assert!(s32.contains("blk0_r[0] = blk0[osir_lane];"), "{s32}");
+        assert!(s32.contains("blk0[osir_lane] = blk0_r[0];"), "{s32}");
+        assert!(!s32.contains(DESENROLLA), "para 32 elementos no debe emitir pragma de bucle:\n{s32}");
+
+        let s6656 = emitir(6656);
+        assert!(!s6656.contains("el bloque, en registros"), "{s6656}");
+    }
 }
