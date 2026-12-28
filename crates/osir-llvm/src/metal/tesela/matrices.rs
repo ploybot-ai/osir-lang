@@ -50,9 +50,9 @@ pub(crate) const DESDE: [(u32, u32, usize); 10] = [
     (4, 1, 3),
     (5, 1, 2),
     (7, 1, 3),
-    (5, 3072, 4),
-    (9, 1024, 5),
-    (17, 1024, 6),
+    (5, 512, 4),
+    (9, 512, 5),
+    (17, 512, 6),
     (17, 3072, 7),
     (33, 512, 8),
 ];
@@ -77,6 +77,1266 @@ pub(crate) const DESDE_CORTAS: [(u32, u32, usize); 12] = [
     (49, 1536, 8),
     (257, 512, 8),
 ];
+
+/// Nombres MSL ya resueltos de un producto Q4F (`llm_linear_q4f_m`).
+struct Q4fInfo {
+    qw: String,
+    qw_len: String,
+    zp: String,
+    zp_len: String,
+    sc: String,
+    sc_len: String,
+    x: String,
+    x_len: String,
+    n: String,
+    k: String,
+    nw: String,
+    ng: String,
+}
+
+fn def_de<'a>(m: &'a Module, nodes: &'a [NodeId], name: &str) -> Option<&'a NodeKind> {
+    nodes.iter().find_map(|nid| {
+        let node = m.node(*nid);
+        matches!(node.bindings.as_slice(), [b] if b == name).then_some(&node.kind)
+    })
+}
+
+fn quita_cast<'a>(m: &'a Module, nodes: &'a [NodeId], mut e: &'a Expr, pred: impl Fn(&TypeExpr) -> bool) -> &'a Expr {
+    while let Expr::Var(v) = e {
+        if let Some(NodeKind::Cast { target_ty, value }) = def_de(m, nodes, v)
+            && pred(target_ty)
+        {
+            e = value;
+        } else {
+            break;
+        }
+    }
+    e
+}
+
+/// Nombres MSL ya resueltos de un producto BF16 (`llm_linear_bf16_m`).
+struct Bf16Info {
+    w: String,
+    w_len: String,
+    x: String,
+    x_len: String,
+    n: String,
+    k: String,
+}
+
+fn es_u16_ty(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Int { signed: false, width: IntWidth::W16, .. })
+}
+
+fn es_u32_ty(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Int { signed: false, width: IntWidth::W32, .. })
+}
+
+fn es_u64_ty(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Int { signed: false, width: IntWidth::W64, .. })
+}
+
+fn es_f16_ty(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Float { width: FloatWidth::F16, .. })
+}
+
+fn es_f32_no_ieee(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { .. } | FloatSem::Approx { .. } })
+}
+
+fn es_lit_uint(e: &Expr, val: u64) -> bool {
+    matches!(e, Expr::Lit(Literal::UInt(v), _) if *v == val)
+}
+
+fn es_slice_de(types: &HashMap<String, TypeExpr>, name: &str, pred: impl Fn(&TypeExpr) -> bool) -> bool {
+    matches!(types.get(name), Some(TypeExpr::Slice { elem, .. }) if pred(elem))
+}
+
+fn prim_bin<'a>(m: &'a Module, nodes: &'a [NodeId], e: &'a Expr, op: &str, no_ieee: bool) -> Option<(&'a Expr, &'a Expr)> {
+    let Expr::Var(v) = e else { return None };
+    let NodeKind::PrimOp { name, sem, args } = def_de(m, nodes, v)? else { return None };
+    if name != op || args.len() != 2 {
+        return None;
+    }
+    if no_ieee && !matches!(sem, Some(OpSem::Float(s)) if *s != FloatSem::Ieee754) {
+        return None;
+    }
+    Some((&args[0], &args[1]))
+}
+
+fn mul_o_por_cap<'a>(m: &'a Module, antes: &'a [NodeId], e: &'a Expr, fila_var: &str) -> Option<&'a str> {
+    let (a, b) = prim_bin(m, antes, e, "u32.mul", false)?;
+    match (a, b) {
+        (Expr::Var(va), Expr::Var(vb)) if va == fila_var => Some(vb.as_str()),
+        (Expr::Var(va), Expr::Var(vb)) if vb == fila_var => Some(va.as_str()),
+        _ => None,
+    }
+}
+
+fn busca_q_nibble<'a>(
+    m: &'a Module,
+    fold_nodes: &'a [NodeId],
+    antes: &'a [NodeId],
+    e: &'a Expr,
+    p_var: &str,
+    o_var: &str,
+    types: &HashMap<String, TypeExpr>,
+) -> Option<(&'a str, &'a str)> {
+    let Expr::Var(v_qf) = e else { return None };
+    let NodeKind::Cast { target_ty, value: q_expr } = def_de(m, fold_nodes, v_qf)? else { return None };
+    if !is_f32(target_ty) {
+        return None;
+    }
+    let (qa, qb) = prim_bin(m, fold_nodes, q_expr, "u32.and", false)?;
+    let vs = if es_lit_uint(qb, 15) { qa } else if es_lit_uint(qa, 15) { qb } else { return None };
+    let (v_expr, sh_expr) = prim_bin(m, fold_nodes, vs, "u32.shr", false)?;
+    let (n4_expr, sh_lit) = prim_bin(m, fold_nodes, sh_expr, "u32.shl", false)?;
+    if !es_lit_uint(sh_lit, 2) {
+        return None;
+    }
+    let (na, nb) = prim_bin(m, fold_nodes, n4_expr, "u32.and", false)?;
+    let p_ok = (matches!(na, Expr::Var(v) if v == p_var) && es_lit_uint(nb, 7))
+        || (matches!(nb, Expr::Var(v) if v == p_var) && es_lit_uint(na, 7));
+    if !p_ok {
+        return None;
+    }
+    let Expr::Index(qw_base, wi64_expr) = quita_cast(m, fold_nodes, v_expr, es_u32_ty) else { return None };
+    let Expr::Var(qw_var) = qw_base.as_ref() else { return None };
+    if !es_slice_de(types, qw_var, es_u32_ty) {
+        return None;
+    }
+    let wi_expr = quita_cast(m, fold_nodes, wi64_expr, es_u64_ty);
+    let (wa, wb) = prim_bin(m, fold_nodes, wi_expr, "u32.add", false)?;
+    let (wb_expr, j_expr) = match (prim_bin(m, fold_nodes, wb, "u32.shr", false), prim_bin(m, fold_nodes, wa, "u32.shr", false)) {
+        (Some(_), _) => (wa, wb),
+        (_, Some(_)) => (wb, wa),
+        _ => return None,
+    };
+    let (jp, jlit) = prim_bin(m, fold_nodes, j_expr, "u32.shr", false)?;
+    if !matches!(jp, Expr::Var(v) if v == p_var) || !es_lit_uint(jlit, 3) {
+        return None;
+    }
+    let nw_var = mul_o_por_cap(m, antes, wb_expr, o_var)?;
+    Some((qw_var.as_str(), nw_var))
+}
+
+fn busca_grupo_f16<'a>(
+    m: &'a Module,
+    fold_nodes: &'a [NodeId],
+    antes: &'a [NodeId],
+    e: &'a Expr,
+    p_var: &str,
+    o_var: &str,
+    types: &HashMap<String, TypeExpr>,
+) -> Option<(&'a str, &'a str)> {
+    let Expr::Var(v_f) = e else { return None };
+    let NodeKind::Cast { target_ty, value: h_expr } = def_de(m, fold_nodes, v_f)? else { return None };
+    if !is_f32(target_ty) {
+        return None;
+    }
+    let Expr::Index(sl_base, gi64_expr) = quita_cast(m, fold_nodes, h_expr, es_f16_ty) else { return None };
+    let Expr::Var(sl_var) = sl_base.as_ref() else { return None };
+    if !es_slice_de(types, sl_var, es_f16_ty) {
+        return None;
+    }
+    let gi_expr = quita_cast(m, fold_nodes, gi64_expr, es_u64_ty);
+    let (ga, gb) = prim_bin(m, fold_nodes, gi_expr, "u32.add", false)?;
+    let (gb_expr, g_expr) = match (prim_bin(m, fold_nodes, gb, "u32.shr", false), prim_bin(m, fold_nodes, ga, "u32.shr", false)) {
+        (Some(_), _) => (ga, gb),
+        (_, Some(_)) => (gb, ga),
+        _ => return None,
+    };
+    let (gp, glit) = prim_bin(m, fold_nodes, g_expr, "u32.shr", false)?;
+    if !matches!(gp, Expr::Var(v) if v == p_var) || !es_lit_uint(glit, 8) {
+        return None;
+    }
+    let ng_var = mul_o_por_cap(m, antes, gb_expr, o_var)?;
+    Some((sl_var.as_str(), ng_var))
+}
+
+/// Reconoce estructuralmente un producto Q4F (`(q + z) * s * x`) y devuelve sus nombres MSL reales.
+/// La ruta rápida Metal 4 NAX redondea las activaciones `f32` a `half` (controlada por `OSIR_METAL_NAX`
+/// y validada empíricamente frente a Metal 3), por lo que solo se emite para `f32` no-IEEE (`reassoc`/`approx`).
+/// En las variantes `matmul2d` (`64x64`, `32x64`, `16x32` y `8x32`), las activaciones subnormales/minúsculas
+/// (`|x| < 2^-24`) se truncan intencionalmente a `0.0h`; solo el desbordamiento (`|x| > 65504`), `Inf` y `NaN`
+/// activan el respaldo escalar.
+#[allow(clippy::too_many_arguments)]
+fn detectar_q4f(
+    m: &Module,
+    f: &Forma,
+    p: &Producto,
+    body: RegionId,
+    out_ty: &TypeExpr,
+    types: &HashMap<String, TypeExpr>,
+    k: &KernelBuilder,
+    bufs: &[MetalBuffer],
+) -> Option<Q4fInfo> {
+    if !is_f32(out_ty) {
+        return None;
+    }
+    let NodeKind::Fold { op: ReduceOp::Add, acc_ty, start: Expr::Lit(Literal::UInt(0), _), end, init, idx_var: p_var, body: fold_body, lend } =
+        &m.node(p.fold).kind
+    else {
+        return None;
+    };
+    if !lend.is_empty() || !es_f32_no_ieee(acc_ty) || !matches!(init, Expr::Lit(Literal::Float(v), _) if v.to_bits() == 0) {
+        return None;
+    }
+    let [y] = terminator_exprs(&m.region(body).term)[..] else { return None };
+    let [fold_bind] = m.node(p.fold).bindings.as_slice() else { return None };
+    match f.despues.as_slice() {
+        [] => {
+            if !matches!(y, Expr::Var(v) if v == fold_bind) {
+                return None;
+            }
+        }
+        [nid] => {
+            let node = m.node(*nid);
+            let [cb] = node.bindings.as_slice() else { return None };
+            let NodeKind::Cast { target_ty, value } = &node.kind else { return None };
+            if !is_f32(target_ty) || !matches!(value, Expr::Var(v) if v == fold_bind) || !matches!(y, Expr::Var(v) if v == cb) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let (Some((t_var, _)), Some((o_var, _))) = (&f.t, &f.o) else { return None };
+    let Expr::Var(k_var) = end else { return None };
+    let Expr::Var(n_var) = &f.n else { return None };
+    let fold_nodes = &m.region(*fold_body).nodes;
+
+    // Entrada: `x[xb + p]` con `xb = t * k`.
+    let Expr::Index(x_base, xi64_expr) = &p.entrada.valor else { return None };
+    let Expr::Var(x_var) = x_base.as_ref() else { return None };
+    if !es_slice_de(types, x_var, is_f32) {
+        return None;
+    }
+    let xi_expr = quita_cast(m, fold_nodes, xi64_expr, es_u64_ty);
+    let (xa, xb) = prim_bin(m, fold_nodes, xi_expr, "u32.add", false)?;
+    let xb_expr = if matches!(xb, Expr::Var(v) if v == p_var) {
+        xa
+    } else if matches!(xa, Expr::Var(v) if v == p_var) {
+        xb
+    } else {
+        return None;
+    };
+    let k_en_xb = mul_o_por_cap(m, &f.antes, xb_expr, t_var)?;
+    if k_en_xb != k_var.as_str() {
+        return None;
+    }
+
+    // Peso: `((q + z) * s)` (permitiendo ambos órdenes en suma y producto).
+    let (ma, mb) = prim_bin(m, fold_nodes, &p.peso.valor, "f32.mul", true)?;
+    let mut hallado = None;
+    'busca: for (c_expr, s_expr) in [(ma, mb), (mb, ma)] {
+        let Some((sc_var, ng_sc)) = busca_grupo_f16(m, fold_nodes, &f.antes, s_expr, p_var, o_var, types) else {
+            continue;
+        };
+        let Some((aa, ab)) = prim_bin(m, fold_nodes, c_expr, "f32.add", true) else {
+            continue;
+        };
+        for (qf_expr, z_expr) in [(aa, ab), (ab, aa)] {
+            if let (Some((qw_var, nw_var)), Some((zp_var, ng_zp))) = (
+                busca_q_nibble(m, fold_nodes, &f.antes, qf_expr, p_var, o_var, types),
+                busca_grupo_f16(m, fold_nodes, &f.antes, z_expr, p_var, o_var, types),
+            ) && ng_zp == ng_sc
+            {
+                hallado = Some((qw_var, zp_var, sc_var, nw_var, ng_sc));
+                break 'busca;
+            }
+        }
+    }
+    let (qw_var, zp_var, sc_var, nw_var, ng_var) = hallado?;
+
+    let busca_slice = |orig: &str| -> Option<(String, String)> {
+        let (_, msl, _) = k.slices.iter().find(|(o, _, _)| o == orig)?;
+        if k.fe3(orig) || k.atomic_slices.contains_key(msl) {
+            return None;
+        }
+        bufs.iter().any(|b| *b == MetalBuffer::Slice { name: orig.to_string(), write: false }).then_some(())?;
+        bufs.iter().any(|b| *b == MetalBuffer::Len(orig.to_string())).then_some(())?;
+        Some((msl.clone(), format!("{msl}_len")))
+    };
+    let busca_cap = |orig: &str| -> Option<String> {
+        let (_, msl, ty) = k.captures.iter().find(|(o, _, _)| o == orig)?;
+        (es_u32_ty(ty) || es_u64_ty(ty)).then_some(())?;
+        bufs.iter().any(|b| *b == MetalBuffer::Capture(orig.to_string())).then_some(())?;
+        Some(msl.clone())
+    };
+    let (qw, qw_len) = busca_slice(qw_var)?;
+    let (zp, zp_len) = busca_slice(zp_var)?;
+    let (sc, sc_len) = busca_slice(sc_var)?;
+    let (x, x_len) = busca_slice(x_var)?;
+    Some(Q4fInfo {
+        qw,
+        qw_len,
+        zp,
+        zp_len,
+        sc,
+        sc_len,
+        x,
+        x_len,
+        n: busca_cap(n_var)?,
+        k: busca_cap(k_var)?,
+        nw: busca_cap(nw_var)?,
+        ng: busca_cap(ng_var)?,
+    })
+}
+
+/// Reconoce estructuralmente un producto BF16 (`f32.from_bits(u32.shl(u32(w[o*k+p]), 16)) * x[t*k+p]`)
+/// y devuelve sus nombres MSL reales para el kernel Metal 4 NAX `bfloat × bfloat → float`.
+#[allow(clippy::too_many_arguments)]
+fn detectar_bf16(
+    m: &Module,
+    f: &Forma,
+    p: &Producto,
+    body: RegionId,
+    out_ty: &TypeExpr,
+    types: &HashMap<String, TypeExpr>,
+    k: &KernelBuilder,
+    bufs: &[MetalBuffer],
+) -> Option<Bf16Info> {
+    if !is_f32(out_ty) {
+        return None;
+    }
+    let NodeKind::Fold {
+        op: ReduceOp::Add,
+        acc_ty,
+        start: Expr::Lit(Literal::UInt(0), _),
+        end,
+        init,
+        idx_var: p_var,
+        body: fold_body,
+        lend,
+    } = &m.node(p.fold).kind
+    else {
+        return None;
+    };
+    if !lend.is_empty() || !es_f32_no_ieee(acc_ty) || !matches!(init, Expr::Lit(Literal::Float(v), _) if v.to_bits() == 0) {
+        return None;
+    }
+    let [y] = terminator_exprs(&m.region(body).term)[..] else { return None };
+    let [fold_bind] = m.node(p.fold).bindings.as_slice() else { return None };
+    match f.despues.as_slice() {
+        [] => {
+            if !matches!(y, Expr::Var(v) if v == fold_bind) {
+                return None;
+            }
+        }
+        [nid] => {
+            let node = m.node(*nid);
+            let [cb] = node.bindings.as_slice() else { return None };
+            let NodeKind::Cast { target_ty, value } = &node.kind else { return None };
+            if !is_f32(target_ty) || !matches!(value, Expr::Var(v) if v == fold_bind) || !matches!(y, Expr::Var(v) if v == cb) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let (Some((t_var, _)), Some((o_var, _))) = (&f.t, &f.o) else { return None };
+    let Expr::Var(k_var) = end else { return None };
+    let Expr::Var(n_var) = &f.n else { return None };
+    let fold_nodes = &m.region(*fold_body).nodes;
+
+    // Entrada: `x[xb + p]` con `xb = t * k`.
+    let Expr::Index(x_base, xi64_expr) = &p.entrada.valor else { return None };
+    let Expr::Var(x_var) = x_base.as_ref() else { return None };
+    if !es_slice_de(types, x_var, is_f32) {
+        return None;
+    }
+    let xi_expr = quita_cast(m, fold_nodes, xi64_expr, es_u64_ty);
+    let (xa, xb) = prim_bin(m, fold_nodes, xi_expr, "u32.add", false)?;
+    let xb_expr = if matches!(xb, Expr::Var(v) if v == p_var) {
+        xa
+    } else if matches!(xa, Expr::Var(v) if v == p_var) {
+        xb
+    } else {
+        return None;
+    };
+    if mul_o_por_cap(m, &f.antes, xb_expr, t_var)? != k_var.as_str() {
+        return None;
+    }
+
+    // Peso: `f32.from_bits(u32.shl(cast<u32>(w[wb + p]), 16))` con `wb = o * k`.
+    let Expr::Var(v_wf) = &p.peso.valor else { return None };
+    let NodeKind::PrimOp { name: fb_name, args: fb_args, .. } = def_de(m, fold_nodes, v_wf)? else { return None };
+    if fb_name != "f32.from_bits" || fb_args.len() != 1 {
+        return None;
+    }
+    let (shl_a, shl_b) = prim_bin(m, fold_nodes, &fb_args[0], "u32.shl", false)?;
+    if !es_lit_uint(shl_b, 16) {
+        return None;
+    }
+    let Expr::Index(w_base, wi64_expr) = quita_cast(m, fold_nodes, shl_a, |t| es_u32_ty(t) || es_u16_ty(t)) else {
+        return None;
+    };
+    let Expr::Var(w_var) = w_base.as_ref() else { return None };
+    if !es_slice_de(types, w_var, es_u16_ty) {
+        return None;
+    }
+    let wi_expr = quita_cast(m, fold_nodes, wi64_expr, es_u64_ty);
+    let (wa, wb) = prim_bin(m, fold_nodes, wi_expr, "u32.add", false)?;
+    let wb_expr = if matches!(wb, Expr::Var(v) if v == p_var) {
+        wa
+    } else if matches!(wa, Expr::Var(v) if v == p_var) {
+        wb
+    } else {
+        return None;
+    };
+    if mul_o_por_cap(m, &f.antes, wb_expr, o_var)? != k_var.as_str() {
+        return None;
+    }
+
+    let busca_slice = |orig: &str| -> Option<(String, String)> {
+        let (_, msl, _) = k.slices.iter().find(|(o, _, _)| o == orig)?;
+        if k.fe3(orig) || k.atomic_slices.contains_key(msl) {
+            return None;
+        }
+        bufs.iter().any(|b| *b == MetalBuffer::Slice { name: orig.to_string(), write: false }).then_some(())?;
+        bufs.iter().any(|b| *b == MetalBuffer::Len(orig.to_string())).then_some(())?;
+        Some((msl.clone(), format!("{msl}_len")))
+    };
+    let busca_cap = |orig: &str| -> Option<String> {
+        let (_, msl, ty) = k.captures.iter().find(|(o, _, _)| o == orig)?;
+        (es_u32_ty(ty) || es_u64_ty(ty)).then_some(())?;
+        bufs.iter().any(|b| *b == MetalBuffer::Capture(orig.to_string())).then_some(())?;
+        Some(msl.clone())
+    };
+    let (w, w_len) = busca_slice(w_var)?;
+    let (x, x_len) = busca_slice(x_var)?;
+    Some(Bf16Info { w, w_len, x, x_len, n: busca_cap(n_var)?, k: busca_cap(k_var)? })
+}
+
+fn nax_guardas_q4f(q: &Q4fInfo, extra_cond: &str) -> String {
+    format!(
+        "\t\tconst ulong osir_k_u = (ulong)({k});\n\
+         \t\tconst uint osir_kk = (uint)osir_k_u;\n\
+         \t\tconst ulong osir_nw_u = (ulong)({nw});\n\
+         \t\tconst ulong osir_ng_u = (ulong)({ng});\n\
+         \t\tconst bool osir_nax_ok = osir_ok && osir_k_u >= 256ul && osir_k_u <= 0x7ffffffful && (osir_k_u & 255ul) == 0ul\n\
+         \t\t\t&& osir_nw_u == (osir_k_u >> 3u) && osir_ng_u == (osir_k_u >> 8u)\n\
+         \t\t\t&& osir_ob > 0ul && osir_ob <= 0x7ffffffful{extra_cond}\n\
+         \t\t\t&& (osir_tb * (ulong)({n}) + (osir_ob - 1ul)) <= 4294967295ul\n\
+         \t\t\t&& osir_ob <= 4294967295ul / osir_nw_u\n\
+         \t\t\t&& (osir_tb + 1ul) <= 4294967295ul / osir_k_u\n\
+         \t\t\t&& osir_ob <= ({qw_len}) / osir_nw_u\n\
+         \t\t\t&& osir_ob <= ({zp_len}) / osir_ng_u\n\
+         \t\t\t&& osir_ob <= ({sc_len}) / osir_ng_u\n\
+         \t\t\t&& (osir_tb + 1ul) <= ({x_len}) / osir_k_u;\n",
+        n = q.n,
+        k = q.k,
+        nw = q.nw,
+        ng = q.ng,
+        qw_len = q.qw_len,
+        zp_len = q.zp_len,
+        sc_len = q.sc_len,
+        x_len = q.x_len,
+    )
+}
+
+fn emite_carga_xh_nax(x: &str, xbase: &str, elems: u32) -> String {
+    let vec_elems = elems / 4;
+    format!(
+        "\t\t\t\tif (osir_x_aligned) {{\n\
+         \t\t\t\t\tconst device float4* osir_x4 = (const device float4*)({x} + {xbase});\n\
+         \t\t\t\t\tthreadgroup half4* osir_xh4 = (threadgroup half4*)osir_xhp;\n\
+         \t\t\t\t\tfor (uint osir_j = 0u; osir_j < {vec_elems}u; ++osir_j) {{\n\
+         \t\t\t\t\t\tconst float4 osir_xv = osir_x4[osir_j];\n\
+         \t\t\t\t\t\tconst uint4 osir_xb = as_type<uint4>(osir_xv) & 0x7fffffffu;\n\
+         \t\t\t\t\t\tosir_bad |= uint(max(max(osir_xb.x, osir_xb.y), max(osir_xb.z, osir_xb.w)) > 0x477fe000u);\n\
+         \t\t\t\t\t\tosir_xh4[osir_j] = half4(osir_xv);\n\
+         \t\t\t\t\t\tosir_psum += (osir_xv.x + osir_xv.y) + (osir_xv.z + osir_xv.w);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}} else {{\n\
+         \t\t\t\t\tfor (uint osir_j = 0u; osir_j < {elems}u; ++osir_j) {{\n\
+         \t\t\t\t\t\tconst float osir_xv = {x}[{xbase} + (ulong)osir_j];\n\
+         \t\t\t\t\t\tosir_bad |= uint((as_type<uint>(osir_xv) & 0x7fffffffu) > 0x477fe000u);\n\
+         \t\t\t\t\t\tosir_xhp[osir_j] = half(osir_xv);\n\
+         \t\t\t\t\t\tosir_psum += osir_xv;\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n"
+    )
+}
+
+fn cuerpo_nax_64x64(q: &Q4fInfo) -> String {
+    let guardas = nax_guardas_q4f(q, " && osir_o0 + 64ul <= osir_ob");
+    let carga0 = emite_carga_xh_nax(&q.x, "osir_xbase0", 64);
+    let carga1 = emite_carga_xh_nax(&q.x, "osir_xbase1", 64);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc_mul = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t64, 64, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply);\n\
+         \t\t\tconstexpr auto osir_desc_mac = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t64, 64, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mul, metal::execution_simdgroups<4>> osir_op_mul;\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mac, metal::execution_simdgroups<4>> osir_op_mac;\n\
+         \t\t\ttensor<threadgroup half, dextents<int, 2>, tensor_inline> osir_tA(osir_xh, dextents<int, 2>(128, 64));\n\
+         \t\t\ttensor<device uint4b_format, dextents<int, 2>, tensor_inline> osir_B((device uchar*)const_cast<device uint*>({qw}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<128, 64>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_cT = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\tauto osir_acc = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lid >> 1u;\n\
+         \t\t\tconst uint osir_seg = osir_lid & 1u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup half* osir_xhp = osir_xh + osir_row * 128u + osir_seg * 64u;\n\
+         \t\t\tfor (uint osir_g = 0u; osir_g < (uint)osir_ng_u; ++osir_g) {{\n\
+         \t\t\t\tconst ulong osir_xbase0 = osir_t_row * osir_k_u + (ulong)osir_g * 256ul + (ulong)osir_seg * 64ul;\n\
+         \t\t\t\tfloat osir_psum = 0.0f;\n\
+         {carga0}\
+         \t\t\t\tif (osir_lid < 64u) {{\n\
+         \t\t\t\t\tconst ulong osir_col = osir_o0 + (ulong)osir_lid;\n\
+         \t\t\t\t\tconst float osir_zv = (float){zp}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\t\tconst float osir_sv = (float){sc}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\t\tosir_bad |= uint((as_type<uint>(osir_zv) & 0x7fffffffu) > 0x477fe000u) | uint((as_type<uint>(osir_sv) & 0x7fffffffu) > 0x477fe000u);\n\
+         \t\t\t\t\tosir_zp[osir_lid] = osir_zv;\n\
+         \t\t\t\t\tosir_sc[osir_lid] = osir_sv;\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB1 = osir_B.template slice<128, 64>((int)(osir_g * 256u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mul.run(osir_tA, osir_tB1, osir_cT);\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tconst ulong osir_xbase1 = osir_xbase0 + 128ul;\n\
+         {carga1}\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(1));\n\
+         \t\t\t\tif (osir_seg == 0u) osir_xsum[osir_row] = osir_psum;\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB2 = osir_B.template slice<128, 64>((int)(osir_g * 256u + 128u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mac.run(osir_tA, osir_tB2, osir_cT);\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_cT.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst uint osir_c = (uint)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst uint osir_rt = (uint)osir_idx2[1];\n\
+         \t\t\t\t\t\tosir_acc[osir_i] = fma(osir_sc[osir_c], fma(osir_zp[osir_c], osir_xsum[osir_rt], osir_cT[osir_i]), osir_acc[osir_i]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_acc.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)osir_idx2[1];\n\
+         \t\t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) out_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = osir_acc[osir_i];\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_hecho = true;\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        qw = q.qw,
+        zp = q.zp,
+        sc = q.sc,
+        x = q.x,
+    )
+}
+
+fn cuerpo_nax_32x64(q: &Q4fInfo) -> String {
+    let guardas = nax_guardas_q4f(q, " && osir_o0 + 64ul <= osir_ob");
+    let carga = emite_carga_xh_nax(&q.x, "osir_xbase", 64);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t32, 64, 256, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc, metal::execution_simdgroups<4>> osir_op;\n\
+         \t\t\ttensor<threadgroup half, dextents<int, 2>, tensor_inline> osir_tA(osir_xh, dextents<int, 2>(256, 32));\n\
+         \t\t\ttensor<device uint4b_format, dextents<int, 2>, tensor_inline> osir_B((device uchar*)const_cast<device uint*>({qw}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<256, 64>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_cT = osir_op.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\tauto osir_acc = osir_op.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lid >> 2u;\n\
+         \t\t\tconst uint osir_seg = osir_lid & 3u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup half* osir_xhp = osir_xh + osir_row * 256u + osir_seg * 64u;\n\
+         \t\t\tfor (uint osir_g = 0u; osir_g < (uint)osir_ng_u; ++osir_g) {{\n\
+         \t\t\t\tconst ulong osir_xbase = osir_t_row * osir_k_u + (ulong)osir_g * 256ul + (ulong)osir_seg * 64ul;\n\
+         \t\t\t\tfloat osir_psum = 0.0f;\n\
+         {carga}\
+         \t\t\t\tif (osir_lid < 64u) {{\n\
+         \t\t\t\t\tconst ulong osir_col = osir_o0 + (ulong)osir_lid;\n\
+         \t\t\t\t\tconst float osir_zv = (float){zp}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\t\tconst float osir_sv = (float){sc}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\t\tosir_bad |= uint((as_type<uint>(osir_zv) & 0x7fffffffu) > 0x477fe000u) | uint((as_type<uint>(osir_sv) & 0x7fffffffu) > 0x477fe000u);\n\
+         \t\t\t\t\tosir_zp[osir_lid] = osir_zv;\n\
+         \t\t\t\t\tosir_sc[osir_lid] = osir_sv;\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(1));\n\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(2));\n\
+         \t\t\t\tif (osir_seg == 0u) osir_xsum[osir_row] = osir_psum;\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB = osir_B.template slice<256, 64>((int)(osir_g * 256u), (int)osir_o0);\n\
+         \t\t\t\tosir_op.run(osir_tA, osir_tB, osir_cT);\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_cT.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst uint osir_c = (uint)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst uint osir_rt = (uint)osir_idx2[1];\n\
+         \t\t\t\t\t\tosir_acc[osir_i] = fma(osir_sc[osir_c], fma(osir_zp[osir_c], osir_xsum[osir_rt], osir_cT[osir_i]), osir_acc[osir_i]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_acc.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)osir_idx2[1];\n\
+         \t\t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) out_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = osir_acc[osir_i];\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_hecho = true;\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        qw = q.qw,
+        zp = q.zp,
+        sc = q.sc,
+        x = q.x,
+    )
+}
+
+fn cuerpo_splitk_8x32(q: &Q4fInfo) -> String {
+    let guardas = nax_guardas_q4f(q, " && osir_o0 + 32ul <= osir_ob");
+    let carga0 = emite_carga_xh_nax(&q.x, "osir_xbase0", 32);
+    let carga1 = emite_carga_xh_nax(&q.x, "osir_xbase1", 32);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc_mul = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t8, 32, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply);\n\
+         \t\t\tconstexpr auto osir_desc_mac = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t8, 32, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mul, metal::execution_simdgroup> osir_op_mul;\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mac, metal::execution_simdgroup> osir_op_mac;\n\
+         \t\t\ttensor<threadgroup half, dextents<int, 2>, tensor_inline> osir_tA(osir_xh[osir_sg], dextents<int, 2>(128, 8));\n\
+         \t\t\ttensor<device uint4b_format, dextents<int, 2>, tensor_inline> osir_B((device uchar*)const_cast<device uint*>({qw}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<128, 32>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_cT = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\tauto osir_acc = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lane >> 2u;\n\
+         \t\t\tconst uint osir_seg = osir_lane & 3u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup half* osir_xhp = osir_xh[osir_sg] + osir_row * 128u + osir_seg * 32u;\n\
+         \t\t\tfor (uint osir_g = osir_sg; osir_g < (uint)osir_ng_u; osir_g += 4u) {{\n\
+         \t\t\t\tconst ulong osir_xbase0 = osir_t_row * osir_k_u + (ulong)osir_g * 256ul + (ulong)osir_seg * 32ul;\n\
+         \t\t\t\tfloat osir_psum = 0.0f;\n\
+         {carga0}\
+         \t\t\t\tconst ulong osir_col = osir_o0 + (ulong)osir_lane;\n\
+         \t\t\t\tconst float osir_zv = (float){zp}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\tconst float osir_sv = (float){sc}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\tosir_bad |= uint((as_type<uint>(osir_zv) & 0x7fffffffu) > 0x477fe000u) | uint((as_type<uint>(osir_sv) & 0x7fffffffu) > 0x477fe000u);\n\
+         \t\t\t\tosir_zp[osir_sg][osir_lane] = osir_zv;\n\
+         \t\t\t\tosir_sc[osir_sg][osir_lane] = osir_sv;\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB1 = osir_B.template slice<128, 32>((int)(osir_g * 256u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mul.run(osir_tA, osir_tB1, osir_cT);\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tconst ulong osir_xbase1 = osir_xbase0 + 128ul;\n\
+         {carga1}\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(1));\n\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(2));\n\
+         \t\t\t\tif (osir_seg == 0u) osir_xsum[osir_sg][osir_row] = osir_psum;\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB2 = osir_B.template slice<128, 32>((int)(osir_g * 256u + 128u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mac.run(osir_tA, osir_tB2, osir_cT);\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_cT.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst uint osir_c = (uint)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst uint osir_rt = (uint)osir_idx2[1];\n\
+         \t\t\t\t\t\tosir_acc[osir_i] = fma(osir_sc[osir_sg][osir_c], fma(osir_zp[osir_sg][osir_c], osir_xsum[osir_sg][osir_rt], osir_cT[osir_i]), osir_acc[osir_i]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\ttensor<threadgroup float, dextents<int, 2>, tensor_inline> osir_tRed(osir_red[osir_sg], dextents<int, 2>(32, 8));\n\
+         \t\t\tosir_acc.store(osir_tRed);\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\tfor (uint osir_e = osir_lid; osir_e < 256u; osir_e += 128u) {{\n\
+         \t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)(osir_e & 31u);\n\
+         \t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)(osir_e >> 5u);\n\
+         \t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) {{\n\
+         \t\t\t\t\t\tout_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = (osir_red[0][osir_e] + osir_red[1][osir_e]) + (osir_red[2][osir_e] + osir_red[3][osir_e]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_hecho = true;\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        qw = q.qw,
+        zp = q.zp,
+        sc = q.sc,
+        x = q.x,
+    )
+}
+
+fn cuerpo_splitk_16x32(q: &Q4fInfo) -> String {
+    let guardas = nax_guardas_q4f(q, " && osir_o0 + 32ul <= osir_ob");
+    let carga0 = emite_carga_xh_nax(&q.x, "osir_xbase0", 64);
+    let carga1 = emite_carga_xh_nax(&q.x, "osir_xbase1", 64);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc_mul = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t16, 32, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply);\n\
+         \t\t\tconstexpr auto osir_desc_mac = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t16, 32, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mul, metal::execution_simdgroup> osir_op_mul;\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc_mac, metal::execution_simdgroup> osir_op_mac;\n\
+         \t\t\ttensor<threadgroup half, dextents<int, 2>, tensor_inline> osir_tA(osir_xh[osir_sg], dextents<int, 2>(128, 16));\n\
+         \t\t\ttensor<device uint4b_format, dextents<int, 2>, tensor_inline> osir_B((device uchar*)const_cast<device uint*>({qw}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<128, 32>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_cT = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\tauto osir_acc = osir_op_mul.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lane >> 1u;\n\
+         \t\t\tconst uint osir_seg = osir_lane & 1u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup half* osir_xhp = osir_xh[osir_sg] + osir_row * 128u + osir_seg * 64u;\n\
+         \t\t\tfor (uint osir_g = osir_sg; osir_g < (uint)osir_ng_u; osir_g += 4u) {{\n\
+         \t\t\t\tconst ulong osir_xbase0 = osir_t_row * osir_k_u + (ulong)osir_g * 256ul + (ulong)osir_seg * 64ul;\n\
+         \t\t\t\tfloat osir_psum = 0.0f;\n\
+         {carga0}\
+         \t\t\t\tconst ulong osir_col = osir_o0 + (ulong)osir_lane;\n\
+         \t\t\t\tconst float osir_zv = (float){zp}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\tconst float osir_sv = (float){sc}[osir_col * osir_ng_u + (ulong)osir_g];\n\
+         \t\t\t\tosir_bad |= uint((as_type<uint>(osir_zv) & 0x7fffffffu) > 0x477fe000u) | uint((as_type<uint>(osir_sv) & 0x7fffffffu) > 0x477fe000u);\n\
+         \t\t\t\tosir_zp[osir_sg][osir_lane] = osir_zv;\n\
+         \t\t\t\tosir_sc[osir_sg][osir_lane] = osir_sv;\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB1 = osir_B.template slice<128, 32>((int)(osir_g * 256u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mul.run(osir_tA, osir_tB1, osir_cT);\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tconst ulong osir_xbase1 = osir_xbase0 + 128ul;\n\
+         {carga1}\
+         \t\t\t\tosir_psum += simd_shuffle_xor(osir_psum, ushort(1));\n\
+         \t\t\t\tif (osir_seg == 0u) osir_xsum[osir_sg][osir_row] = osir_psum;\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB2 = osir_B.template slice<128, 32>((int)(osir_g * 256u + 128u), (int)osir_o0);\n\
+         \t\t\t\tosir_op_mac.run(osir_tA, osir_tB2, osir_cT);\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_cT.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst uint osir_c = (uint)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst uint osir_rt = (uint)osir_idx2[1];\n\
+         \t\t\t\t\t\tosir_acc[osir_i] = fma(osir_sc[osir_sg][osir_c], fma(osir_zp[osir_sg][osir_c], osir_xsum[osir_sg][osir_rt], osir_cT[osir_i]), osir_acc[osir_i]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\ttensor<threadgroup float, dextents<int, 2>, tensor_inline> osir_tRed(osir_red[osir_sg], dextents<int, 2>(32, 16));\n\
+         \t\t\tosir_acc.store(osir_tRed);\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\tfor (uint osir_e = osir_lid; osir_e < 512u; osir_e += 128u) {{\n\
+         \t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)(osir_e & 31u);\n\
+         \t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)(osir_e >> 5u);\n\
+         \t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) {{\n\
+         \t\t\t\t\t\tout_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = (osir_red[0][osir_e] + osir_red[1][osir_e]) + (osir_red[2][osir_e] + osir_red[3][osir_e]);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_hecho = true;\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        qw = q.qw,
+        zp = q.zp,
+        sc = q.sc,
+        x = q.x,
+    )
+}
+
+fn cuerpo_gemv_cadenas(entrada: u32, q: &Q4fInfo) -> String {
+    let guardas = nax_guardas_q4f(q, "");
+    let mut s = String::new();
+    s.push_str(&guardas);
+    let _ = writeln!(s, "\t\tif (osir_nax_ok) {{");
+    let _ = writeln!(s, "\t\t\tuint osir_bad = 0u;");
+    let _ = writeln!(s, "\t\t\tfloat osir_acc[4][{entrada}];");
+    let _ = writeln!(s, "\t\t\tfor (uint osir_r = 0u; osir_r < 4u; ++osir_r) for (uint osir_t = 0u; osir_t < {entrada}u; ++osir_t) osir_acc[osir_r][osir_t] = 0.0f;");
+    let _ = writeln!(s, "\t\t\tfor (uint osir_g = 0u; osir_g < (uint)osir_ng_u; ++osir_g) {{");
+    let _ = writeln!(s, "\t\t\t\tconst ulong osir_gk = (ulong)osir_g * 256ul + (ulong)osir_lane * 8ul;");
+    for ti in 0..entrada {
+        let _ = writeln!(s, "\t\t\t\tconst ulong osir_tr{ti} = min(osir_t0 + {ti}ul, osir_tb);");
+        let _ = writeln!(s, "\t\t\t\tconst ulong osir_xb{ti} = osir_tr{ti} * osir_k_u + osir_gk;");
+        for j in 0..8u32 {
+            let _ = writeln!(s, "\t\t\t\tconst float osir_x{ti}_{j} = {}[osir_xb{ti} + {j}ul];", q.x);
+            let _ = writeln!(s, "\t\t\t\tosir_bad |= osir_tiny(osir_x{ti}_{j}, 0x24000000u) | uint(!(abs(osir_x{ti}_{j}) <= 65504.0f));");
+        }
+        let _ = writeln!(
+            s,
+            "\t\t\t\tconst float osir_xsum{ti} = ((osir_x{ti}_0 + osir_x{ti}_1) + (osir_x{ti}_2 + osir_x{ti}_3)) + ((osir_x{ti}_4 + osir_x{ti}_5) + (osir_x{ti}_6 + osir_x{ti}_7));"
+        );
+    }
+    for ri in 0..4u32 {
+        let _ = writeln!(s, "\t\t\t\tconst ulong osir_or{ri} = min(osir_o0 + (ulong)(osir_sg * 4u + {ri}u), osir_ob - 1ul);");
+        let _ = writeln!(s, "\t\t\t\tconst uint osir_w{ri} = {}[osir_or{ri} * osir_nw_u + (ulong)osir_g * 32ul + (ulong)osir_lane];", q.qw);
+        let _ = writeln!(s, "\t\t\t\tconst float osir_z{ri} = (float){}[osir_or{ri} * osir_ng_u + (ulong)osir_g];", q.zp);
+        let _ = writeln!(s, "\t\t\t\tconst float osir_s{ri} = (float){}[osir_or{ri} * osir_ng_u + (ulong)osir_g];", q.sc);
+        let _ = writeln!(s, "\t\t\t\tosir_bad |= uint(!(abs(osir_z{ri}) <= 65504.0f)) | uint(!(abs(osir_s{ri}) <= 65504.0f));");
+        for j in 0..8u32 {
+            let _ = writeln!(s, "\t\t\t\tconst float osir_q{ri}_{j} = float((osir_w{ri} >> {}u) & 15u);", j * 4);
+        }
+        for ti in 0..entrada {
+            let _ = writeln!(s, "\t\t\t\tfloat osir_qx_{ri}_{ti} = 0.0f;");
+            for j in 0..8u32 {
+                let _ = writeln!(s, "\t\t\t\tosir_qx_{ri}_{ti} = fma(osir_q{ri}_{j}, osir_x{ti}_{j}, osir_qx_{ri}_{ti});");
+            }
+            let _ = writeln!(
+                s,
+                "\t\t\t\tosir_acc[{ri}][{ti}] = fma(osir_s{ri}, fma(osir_z{ri}, osir_xsum{ti}, osir_qx_{ri}_{ti}), osir_acc[{ri}][{ti}]);"
+            );
+        }
+    }
+    let _ = writeln!(s, "\t\t\t}}");
+    let _ = writeln!(s, "\t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;");
+    let _ = writeln!(s, "\t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;");
+    let _ = writeln!(s, "\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);");
+    let _ = writeln!(s, "\t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{");
+    for ri in 0..4u32 {
+        for ti in 0..entrada {
+            let _ = writeln!(s, "\t\t\t\tconst float osir_sum_{ri}_{ti} = simd_sum(osir_acc[{ri}][{ti}]);");
+            let _ = writeln!(
+                s,
+                "\t\t\t\tif (osir_lane == 0u) {{ const ulong osir_o = osir_o0 + (ulong)(osir_sg * 4u + {ri}u); const ulong osir_t = osir_t0 + {ti}ul; if (osir_o < osir_ob && osir_t <= osir_tb) out_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = osir_sum_{ri}_{ti}; }}"
+            );
+        }
+    }
+    let _ = writeln!(s, "\t\t\t\tosir_hecho = true;");
+    let _ = writeln!(s, "\t\t\t}}");
+    let _ = writeln!(s, "\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);");
+    let _ = write!(s, "\t\t}}");
+    s
+}
+
+struct NaxVariante {
+    macro_cond: Option<&'static str>,
+    tag: &'static str,
+    hilos: u32,
+    r: u32,
+    t: u32,
+    memoria: String,
+    rapida: String,
+}
+
+fn emite_cuerpo_nax_variante(v: &NaxVariante, sub_decl: &str, base: &str, n: &str, siempre: &str) -> String {
+    let nax_hilos = v.hilos;
+    let nax_r = v.r;
+    let nax_t = v.t;
+    let nax_memoria = &v.memoria;
+    let nax_rapida = &v.rapida;
+    format!(
+        "{nax_memoria}\
+         \tconst uint osir_lid = osir_tid % {nax_hilos}u, osir_lane = osir_tid % 32u, osir_sg = osir_lid / 32u;\n\
+         \t(void)osir_sg;\n\
+         {sub_decl}\
+         \tconst ulong osir_lo = {base};\n\
+         \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+         \tconst ulong osir_n = (ulong)({n});\n\
+         \tbool osir_ok = osir_n != 0ul && osir_n <= 4294967295ul && osir_hi <= 4294967295ul;\n\
+         \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+         \tconst ulong osir_ta = osir_ok ? (ulong)((uint)osir_lo / (uint)osir_n) : 0ul;\n\
+         \tconst ulong osir_tb = osir_ok ? (ulong)((uint)(osir_hi - 1ul) / (uint)osir_n) : 0ul;\n\
+         \tconst bool osir_una = osir_ta == osir_tb;\n\
+         \tosir_ok = osir_ok && (osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n));\n\
+         \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+         \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+         \tconst ulong osir_no = (osir_ob - osir_oa + {nax_mas_r}ul) / {nax_r}ul, osir_nt = (osir_tb - osir_ta + {nax_t}ul) / {nax_t}ul;\n\
+         \t// Una tesela tras otra, o un elemento por hilo si no se puede ir por teselas.\n\
+         \tconst ulong osir_fin_k = osir_ok ? osir_no * osir_nt : (ulong)n;\n\
+         \tconst ulong osir_salto = osir_ok ? (ulong)((osir_hilos + {nax_mas_junto}u) / {nax_hilos}u) : (ulong)osir_hilos;\n\
+         \tfor (ulong osir_k = osir_ok ? (ulong)(osir_tid / {nax_hilos}u) : (ulong)osir_tid; osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
+         \t\t// Reordenamiento de teselas en bandas de 8 columnas (afín a JUNTAS = 8 en tesela.rs)\n\
+         \t\t// para mantener los pesos calientes en la SLC de 48 MB entre teselas de t.\n\
+         \t\tconst uint osir_no32 = (uint)osir_no;\n\
+         \t\tconst uint osir_nt32 = (uint)osir_nt;\n\
+         \t\tconst bool osir_swz = osir_ok && osir_no32 > 8u && osir_nt32 > 1u && osir_nt32 <= 0x0fffffffu;\n\
+         \t\tconst uint osir_v = osir_swz ? ((uint)osir_k / (8u * osir_nt32)) * 8u : 0u;\n\
+         \t\tconst uint osir_w = osir_swz ? ((osir_no32 - osir_v < 8u) ? (osir_no32 - osir_v) : 8u) : osir_no32;\n\
+         \t\tconst uint osir_j = osir_ok ? ((uint)osir_k - osir_v * osir_nt32) : 0u;\n\
+         \t\tconst uint osir_f = (osir_ok && osir_w > 0u) ? (osir_j / osir_w) : 0u;\n\
+         \t\tconst ulong osir_o0 = osir_ok ? osir_oa + (ulong)(osir_v + osir_j - osir_f * osir_w) * {nax_r}ul : 0ul;\n\
+         \t\tconst ulong osir_t0 = osir_ok ? osir_ta + (ulong)osir_f * {nax_t}ul : 0ul;\n\
+         \t\tbool osir_hecho = false;\n\
+         {nax_rapida}\n\
+         \t\tfor (ulong osir_e = osir_ok ? (ulong)osir_lid : 0ul; !osir_hecho && osir_e < (osir_ok ? {nax_salidas}ul : 1ul); osir_e += {nax_hilos}ul) {{\n\
+         \t\tconst ulong osir_o = osir_o0 + osir_e % {nax_r}ul, osir_t = osir_t0 + osir_e / {nax_r}ul;\n\
+         \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
+         \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : (uint)osir_k;\n\
+         \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+         \t\t(void)idx;\n\
+         \t\t{{\n{siempre}\n\t\t}}\n\
+         \t\t}}\n\
+         \t}}",
+        nax_mas_r = nax_r - 1,
+        nax_mas_junto = nax_hilos - 1,
+        nax_salidas = nax_r * nax_t,
+    )
+}
+
+fn var_nax_8x32(q: &Q4fInfo) -> NaxVariante {
+    NaxVariante {
+        macro_cond: Some("OSIR_USE_NAX_8X32"),
+        tag: "osir-grupo-nax8",
+        hilos: 128,
+        r: 32,
+        t: 8,
+        memoria: "\tthreadgroup half osir_xh[4][8 * 128] __attribute__((aligned(16)));\n\tthreadgroup float osir_xsum[4][8];\n\tthreadgroup float osir_zp[4][32];\n\tthreadgroup float osir_sc[4][32];\n\tthreadgroup float osir_red[4][256];\n\tthreadgroup uint osir_dudas[4];\n".to_string(),
+        rapida: cuerpo_splitk_8x32(q),
+    }
+}
+
+fn var_nax_16x32(q: &Q4fInfo) -> NaxVariante {
+    NaxVariante {
+        macro_cond: None,
+        tag: "osir-grupo-nax",
+        hilos: 128,
+        r: 32,
+        t: 16,
+        memoria: "\tthreadgroup half osir_xh[4][16 * 128] __attribute__((aligned(16)));\n\tthreadgroup float osir_xsum[4][16];\n\tthreadgroup float osir_zp[4][32];\n\tthreadgroup float osir_sc[4][32];\n\tthreadgroup float osir_red[4][16 * 32];\n\tthreadgroup uint osir_dudas[4];\n".to_string(),
+        rapida: cuerpo_splitk_16x32(q),
+    }
+}
+
+fn nax_guardas_bf16(b: &Bf16Info, extra_cond: &str) -> String {
+    format!(
+        "\t\tconst ulong osir_k_u = (ulong)({k});\n\
+         \t\tconst uint osir_kk = (uint)osir_k_u;\n\
+         \t\tconst uint osir_ng_bf = (uint)(osir_k_u >> 7u);\n\
+         \t\tconst bool osir_nax_ok = osir_ok && osir_k_u >= 128ul && osir_k_u <= 0x7ffffffful && (osir_k_u & 127ul) == 0ul\n\
+         \t\t\t&& osir_ob > 0ul && osir_ob <= 0x7ffffffful{extra_cond}\n\
+         \t\t\t&& (osir_tb * (ulong)({n}) + (osir_ob - 1ul)) <= 4294967295ul\n\
+         \t\t\t&& osir_ob <= 4294967295ul / osir_k_u\n\
+         \t\t\t&& (osir_tb + 1ul) <= 4294967295ul / osir_k_u\n\
+         \t\t\t&& osir_ob <= ({w_len}) / osir_k_u\n\
+         \t\t\t&& (osir_tb + 1ul) <= ({x_len}) / osir_k_u;\n",
+        n = b.n,
+        k = b.k,
+        w_len = b.w_len,
+        x_len = b.x_len,
+    )
+}
+
+fn emite_carga_xb_nax(x: &str, xbase: &str, elems: u32) -> String {
+    let vec_elems = elems / 4;
+    format!(
+        "\t\t\t\tif (osir_x_aligned) {{\n\
+         \t\t\t\t\tconst device float4* osir_x4 = (const device float4*)({x} + {xbase});\n\
+         \t\t\t\t\tthreadgroup bfloat4* osir_xb4 = (threadgroup bfloat4*)osir_xbp;\n\
+         \t\t\t\t\tfor (uint osir_j = 0u; osir_j < {vec_elems}u; ++osir_j) {{\n\
+         \t\t\t\t\t\tconst float4 osir_xv = osir_x4[osir_j];\n\
+         \t\t\t\t\t\tosir_bad |= uint(!(abs(osir_xv.x) <= 3.38e38f)) | uint(!(abs(osir_xv.y) <= 3.38e38f)) | uint(!(abs(osir_xv.z) <= 3.38e38f)) | uint(!(abs(osir_xv.w) <= 3.38e38f));\n\
+         \t\t\t\t\t\tosir_xb4[osir_j] = bfloat4(osir_xv);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}} else {{\n\
+         \t\t\t\t\tfor (uint osir_j = 0u; osir_j < {elems}u; ++osir_j) {{\n\
+         \t\t\t\t\t\tconst float osir_xv = {x}[{xbase} + (ulong)osir_j];\n\
+         \t\t\t\t\t\tosir_bad |= uint(!(abs(osir_xv) <= 3.38e38f));\n\
+         \t\t\t\t\t\tosir_xbp[osir_j] = bfloat(osir_xv);\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n"
+    )
+}
+
+fn cuerpo_nax_bf16_splitk(b: &Bf16Info, m_tile: u32) -> String {
+    let guardas = nax_guardas_bf16(b, " && osir_o0 + 32ul <= osir_ob");
+    let (shift, seg_mask, elems, per_thread) = if m_tile == 8 { (2u32, 3u32, 32u32, 2u32) } else { (1u32, 1u32, 64u32, 4u32) };
+    let carga = emite_carga_xb_nax(&b.x, "osir_xbase", elems);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t{m_tile}, 32, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc, metal::execution_simdgroup> osir_op;\n\
+         \t\t\ttensor<threadgroup bfloat, dextents<int, 2>, tensor_inline> osir_tA(osir_xb[osir_sg], dextents<int, 2>(128, {m_tile}));\n\
+         \t\t\ttensor<device bfloat, dextents<int, 2>, tensor_inline> osir_B((device bfloat*)const_cast<device ushort*>({w}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<128, 32>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_acc = osir_op.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lane >> {shift}u;\n\
+         \t\t\tconst uint osir_seg = osir_lane & {seg_mask}u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup bfloat* osir_xbp = osir_xb[osir_sg] + osir_row * 128u + osir_seg * {elems}u;\n\
+         \t\t\tfor (uint osir_g = osir_sg; osir_g < osir_ng_bf; osir_g += 4u) {{\n\
+         \t\t\t\tconst ulong osir_xbase = osir_t_row * osir_k_u + (ulong)osir_g * 128ul + (ulong)osir_seg * {elems}ul;\n\
+         {carga}\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB = osir_B.template slice<128, 32>((int)(osir_g * 128u), (int)osir_o0);\n\
+         \t\t\t\tosir_op.run(osir_tA, osir_tB, osir_acc);\n\
+         \t\t\t\tsimdgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\ttensor<threadgroup float, dextents<int, 2>, tensor_inline> osir_tRed(osir_red[osir_sg], dextents<int, 2>(32, {m_tile}));\n\
+         \t\t\tosir_acc.store(osir_tRed);\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\tfloat osir_vals[{per_thread}];\n\
+         \t\t\t\tuint osir_bad_out = 0u;\n\
+         \t\t\t\tfor (uint osir_j = 0u; osir_j < {per_thread}u; ++osir_j) {{\n\
+         \t\t\t\t\tconst uint osir_e = osir_lid + osir_j * 128u;\n\
+         \t\t\t\t\tconst float osir_v = (osir_red[0][osir_e] + osir_red[1][osir_e]) + (osir_red[2][osir_e] + osir_red[3][osir_e]);\n\
+         \t\t\t\t\tosir_vals[osir_j] = osir_v;\n\
+         \t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)(osir_e & 31u);\n\
+         \t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)(osir_e >> 5u);\n\
+         \t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) {{\n\
+         \t\t\t\t\t\tosir_bad_out |= uint(!(abs(osir_v) <= 3.402823466e38f));\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tconst uint osir_duda_out = simd_any(osir_bad_out != 0u) ? 1u : 0u;\n\
+         \t\t\t\tif (osir_lane == 0u) osir_dudas[4u + osir_sg] = osir_duda_out;\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tif ((osir_dudas[4] | osir_dudas[5] | osir_dudas[6] | osir_dudas[7]) == 0u) {{\n\
+         \t\t\t\t\tfor (uint osir_j = 0u; osir_j < {per_thread}u; ++osir_j) {{\n\
+         \t\t\t\t\t\tconst uint osir_e = osir_lid + osir_j * 128u;\n\
+         \t\t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)(osir_e & 31u);\n\
+         \t\t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)(osir_e >> 5u);\n\
+         \t\t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) {{\n\
+         \t\t\t\t\t\t\tout_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = osir_vals[osir_j];\n\
+         \t\t\t\t\t\t}}\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t\tosir_hecho = true;\n\
+         \t\t\t\t}}\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        w = b.w,
+        x = b.x,
+    )
+}
+
+fn cuerpo_nax_bf16_32x64(b: &Bf16Info) -> String {
+    let guardas = nax_guardas_bf16(b, " && osir_o0 + 64ul <= osir_ob");
+    let carga = emite_carga_xb_nax(&b.x, "osir_xbase", 32);
+    format!(
+        "{guardas}\
+         \t\tif (osir_nax_ok) {{\n\
+         \t\t\tuint osir_bad = 0u;\n\
+         \t\t\tconstexpr auto osir_desc = mpp::tensor_ops::matmul2d_descriptor(\n\
+         \t\t\t\t32, 64, 128, false, true, false,\n\
+         \t\t\t\tmpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);\n\
+         \t\t\tmpp::tensor_ops::matmul2d<osir_desc, metal::execution_simdgroups<4>> osir_op;\n\
+         \t\t\ttensor<threadgroup bfloat, dextents<int, 2>, tensor_inline> osir_tA(osir_xb, dextents<int, 2>(128, 32));\n\
+         \t\t\ttensor<device bfloat, dextents<int, 2>, tensor_inline> osir_B((device bfloat*)const_cast<device ushort*>({w}), dextents<int, 2>((int)osir_kk, (int)osir_ob));\n\
+         \t\t\tauto osir_tB0 = osir_B.template slice<128, 64>(0, (int)osir_o0);\n\
+         \t\t\tauto osir_acc = osir_op.template get_destination_cooperative_tensor<\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tA)>,\n\
+         \t\t\t\tmetal::remove_addrspace_t<decltype(osir_tB0)>, float>();\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) osir_acc[osir_i] = 0.0f;\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_row = osir_lid >> 2u;\n\
+         \t\t\tconst uint osir_seg = osir_lid & 3u;\n\
+         \t\t\tconst ulong osir_t_row = min(osir_t0 + (ulong)osir_row, osir_tb);\n\
+         \t\t\tconst bool osir_x_aligned = (((ulong)(const device void*)({x})) & 15ul) == 0ul;\n\
+         \t\t\tthreadgroup bfloat* osir_xbp = osir_xb + osir_row * 128u + osir_seg * 32u;\n\
+         \t\t\tfor (uint osir_g = 0u; osir_g < osir_ng_bf; ++osir_g) {{\n\
+         \t\t\t\tconst ulong osir_xbase = osir_t_row * osir_k_u + (ulong)osir_g * 128ul + (ulong)osir_seg * 32ul;\n\
+         {carga}\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t\tauto osir_tB = osir_B.template slice<128, 64>((int)(osir_g * 128u), (int)osir_o0);\n\
+         \t\t\t\tosir_op.run(osir_tA, osir_tB, osir_acc);\n\
+         \t\t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\t}}\n\
+         \t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\tauto osir_idx2 = osir_acc.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)osir_idx2[0];\n\
+         \t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)osir_idx2[1];\n\
+         \t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) {{\n\
+         \t\t\t\t\t\tosir_bad |= uint(!(abs(osir_acc[osir_i]) <= 3.402823466e38f));\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t}}\n\
+         \t\t\tconst uint osir_duda_sg = simd_any(osir_bad != 0u) ? 1u : 0u;\n\
+         \t\t\tif (osir_lane == 0u) osir_dudas[osir_sg] = osir_duda_sg;\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t\tif ((osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3]) == 0u) {{\n\
+         \t\t\t\t#pragma clang loop unroll(full)\n\
+         \t\t\t\tfor (short osir_i = 0; osir_i < (short)osir_acc.get_capacity(); ++osir_i) {{\n\
+         \t\t\t\t\tif (osir_acc.is_valid_element(osir_i)) {{\n\
+         \t\t\t\t\t\tauto osir_idx2 = osir_acc.get_multidimensional_index(osir_i);\n\
+         \t\t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)osir_idx2[0];\n\
+         \t\t\t\t\t\tconst ulong osir_t = osir_t0 + (ulong)osir_idx2[1];\n\
+         \t\t\t\t\t\tif (osir_o < osir_ob && osir_t <= osir_tb) out_buf[(uint)(osir_t * osir_n + osir_o - osir_lo)] = osir_acc[osir_i];\n\
+         \t\t\t\t\t}}\n\
+         \t\t\t\t}}\n\
+         \t\t\t\tosir_hecho = true;\n\
+         \t\t\t}}\n\
+         \t\t\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+         \t\t}}",
+        w = b.w,
+        x = b.x,
+    )
+}
+
+fn var_nax_64x64(q: &Q4fInfo) -> NaxVariante {
+    NaxVariante {
+        macro_cond: Some("OSIR_USE_NAX_64X64"),
+        tag: "osir-grupo-nax64",
+        hilos: 128,
+        r: 64,
+        t: 64,
+        memoria: "\tthreadgroup half osir_xh[64 * 128] __attribute__((aligned(16)));\n\tthreadgroup float osir_xsum[64];\n\tthreadgroup float osir_zp[64];\n\tthreadgroup float osir_sc[64];\n\tthreadgroup uint osir_dudas[4];\n".to_string(),
+        rapida: cuerpo_nax_64x64(q),
+    }
+}
+
+fn var_nax_32x64(q: &Q4fInfo) -> NaxVariante {
+    NaxVariante {
+        macro_cond: None,
+        tag: "osir-grupo-nax",
+        hilos: 128,
+        r: 64,
+        t: 32,
+        memoria: "\tthreadgroup half osir_xh[32 * 256] __attribute__((aligned(16)));\n\tthreadgroup float osir_xsum[32];\n\tthreadgroup float osir_zp[64];\n\tthreadgroup float osir_sc[64];\n\tthreadgroup uint osir_dudas[4];\n".to_string(),
+        rapida: cuerpo_nax_32x64(q),
+    }
+}
+
+fn emite_nax_q4f(filas: Filas, q: &Q4fInfo) -> Option<(Option<NaxVariante>, NaxVariante)> {
+    match filas {
+        Filas::Cadenas { entrada, .. } if (1..=4).contains(&entrada) => Some((
+            None,
+            NaxVariante {
+                macro_cond: None,
+                tag: "osir-grupo-nax",
+                hilos: 128,
+                r: 16,
+                t: entrada,
+                memoria: "\tthreadgroup uint osir_dudas[4];\n".to_string(),
+                rapida: cuerpo_gemv_cadenas(entrada, q),
+            },
+        )),
+        Filas::Matrices { pesos: 2, entrada: 1, alto: 1, .. } => Some((Some(var_nax_8x32(q)), var_nax_16x32(q))),
+        Filas::Matrices { pesos: 2, entrada: 2, alto: 1, .. } => Some((None, var_nax_16x32(q))),
+        Filas::Matrices { pesos, entrada, alto, .. } if pesos >= 4 && entrada * alto >= 8 => Some((Some(var_nax_64x64(q)), var_nax_32x64(q))),
+        Filas::Matrices { pesos, entrada, alto, .. } if pesos >= 4 || entrada * alto >= 4 => Some((None, var_nax_32x64(q))),
+        _ => None,
+    }
+}
+
+fn var_nax_bf16_8x32(b: &Bf16Info) -> NaxVariante {
+    NaxVariante {
+        macro_cond: None,
+        tag: "osir-grupo-nax-bf16-8",
+        hilos: 128,
+        r: 32,
+        t: 8,
+        memoria: "\tthreadgroup bfloat osir_xb[4][8 * 128] __attribute__((aligned(16)));\n\tthreadgroup float osir_red[4][256];\n\tthreadgroup uint osir_dudas[8];\n".to_string(),
+        rapida: cuerpo_nax_bf16_splitk(b, 8),
+    }
+}
+
+fn var_nax_bf16_16x32(b: &Bf16Info) -> NaxVariante {
+    NaxVariante {
+        macro_cond: None,
+        tag: "osir-grupo-nax-bf16-16",
+        hilos: 128,
+        r: 32,
+        t: 16,
+        memoria: "\tthreadgroup bfloat osir_xb[4][16 * 128] __attribute__((aligned(16)));\n\tthreadgroup float osir_red[4][512];\n\tthreadgroup uint osir_dudas[8];\n".to_string(),
+        rapida: cuerpo_nax_bf16_splitk(b, 16),
+    }
+}
+
+fn var_nax_bf16_32x64(b: &Bf16Info) -> NaxVariante {
+    NaxVariante {
+        macro_cond: None,
+        tag: "osir-grupo-nax-bf16-32",
+        hilos: 128,
+        r: 64,
+        t: 32,
+        memoria: "\tthreadgroup bfloat osir_xb[32 * 128] __attribute__((aligned(16)));\n\tthreadgroup uint osir_dudas[4];\n".to_string(),
+        rapida: cuerpo_nax_bf16_32x64(b),
+    }
+}
+
+fn emite_nax_bf16(filas: Filas, b: &Bf16Info) -> Option<NaxVariante> {
+    match filas {
+        Filas::Matrices { pesos: 2, entrada: 1, alto: 1, .. } => Some(var_nax_bf16_8x32(b)),
+        Filas::Matrices { pesos: 2, entrada: 2, alto: 1, .. } => Some(var_nax_bf16_16x32(b)),
+        Filas::Matrices { pesos, .. } if pesos >= 4 => Some(var_nax_bf16_32x64(b)),
+        _ => None,
+    }
+}
 
 /// El único `fold` de un cuerpo, que suma productos de un factor que solo cambia con `o` por otro que
 /// solo cambia con `t`.
@@ -865,71 +2125,185 @@ impl FnLowerer<'_> {
             )
         };
         let fname = &self.func.name;
+        let q4f_nax = detectar_q4f(self.m, &f, &p, body, out_ty, types, &k, &bufs).and_then(|q| emite_nax_q4f(filas, &q));
+        let bf16_nax = if q4f_nax.is_none() && !cuda() {
+            detectar_bf16(self.m, &f, &p, body, out_ty, types, &k, &bufs).and_then(|b| emite_nax_bf16(filas, &b))
+        } else {
+            None
+        };
+        let usa_subn = k.subn || q4f_nax.is_some();
+        let nax = q4f_nax.map(|(opt, base)| (false, opt, base)).or_else(|| bf16_nax.map(|base| (true, None, base)));
         let mut text = String::new();
-        let _ = writeln!(
-            text,
-            "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
-             template <class T> static inline T osir_shfl_xor(T v, uint o) {{ return simd_shuffle_xor(v, ushort(o)); }}\n\
-             #endif\n\
-             // Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`, con ocho cadenas por salida\n\
-             // Buffers: {desc}\n\
-             kernel void {name}(\n\
-             \tdevice {tout}* out_buf [[buffer(0)]],\n\
-             \tconstant uint& n [[buffer(1)]],\n\
-             {extra}\
-             \tuint osir_hilos [[threads_per_grid]],\n\
-             \tuint osir_tid [[thread_position_in_grid]]) {{\n\
-             \t// osir-lanes 32: {que}\n\
-             \t// osir-grupo {hilos} {r} {t} {cuantas}: hilos de cada grupo, y sus filas de pesos y de entrada\n\
-             {memoria}\
-             \tconst uint osir_lid = osir_tid % {junto}u, osir_lane = osir_tid % 32u, osir_sg = osir_lid / 32u;\n\
-             \t(void)osir_sg;\n\
-             {sub_decl}\
-             {prologo_directo}\
-             \tconst ulong osir_lo = {base};\n\
-             \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
-             \tconst ulong osir_n = (ulong)({n});\n\
-             \tbool osir_ok = osir_n != 0ul && osir_n <= 4294967295ul && osir_hi <= 4294967295ul;\n\
-             \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
-             \tconst ulong osir_ta = osir_ok ? (ulong)((uint)osir_lo / (uint)osir_n) : 0ul;\n\
-             \tconst ulong osir_tb = osir_ok ? (ulong)((uint)(osir_hi - 1ul) / (uint)osir_n) : 0ul;\n\
-             \tconst bool osir_una = osir_ta == osir_tb;\n\
-             \tosir_ok = osir_ok && (osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n));\n\
-             \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
-             \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
-             \tconst ulong osir_no = (osir_ob - osir_oa + {mas_r}ul) / {junto_r}ul, osir_nt = (osir_tb - osir_ta + {junto_t}ul) / {junto_t}ul;\n\
-             \t// Una tesela tras otra, o un elemento por hilo si no se puede ir por teselas.\n\
-             \tconst ulong osir_fin_k = osir_ok ? osir_no * osir_nt : (ulong)n;\n\
-             \tconst ulong osir_salto = osir_ok ? (ulong)((osir_hilos + {mas_junto}u) / {junto}u) : (ulong)osir_hilos;\n\
-             \tfor (ulong osir_k = osir_ok ? (ulong)(osir_tid / {junto}u) : (ulong)osir_tid; osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
-             \t\tconst ulong osir_o0 = osir_ok ? osir_oa + (ulong)((uint)osir_k % (uint)osir_no) * {junto_r}ul : 0ul;\n\
-             \t\tconst ulong osir_t0 = osir_ok ? osir_ta + (ulong)((uint)osir_k / (uint)osir_no) * {junto_t}ul : 0ul;\n\
-             \t\tbool osir_hecho = false;\n\
-             \t\tif (osir_ok) {{\n\
-             \t\tconst uint osir_antes = sub;\n\
-             \t\tuint osir_leido = 0xffffffffu;\n\
-             \t\tsub = 0u;\n\
-             {rapida}\n\
-             {duda}\
-             \t\tsub = osir_antes;\n\
-             \t\t}}\n\
-             \t\tfor (ulong osir_e = osir_ok ? (ulong)osir_lid : 0ul; !osir_hecho && osir_e < (osir_ok ? {salidas}ul : 1ul); osir_e += {junto}ul) {{\n\
-             \t\tconst ulong osir_o = osir_o0 + osir_e % {junto_r}ul, osir_t = osir_t0 + osir_e / {junto_r}ul;\n\
-             \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
-             \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : (uint)osir_k;\n\
-             \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
-             \t\t(void)idx;\n\
-             \t\t{{\n{siempre}\n\t\t}}\n\
-             \t\t}}\n\
-             \t}}\n\
-             {sub_flag}\
-             }}\n",
-            desc = describe(&bufs),
-            que = if memoria.is_empty() { "ocho hilos por salida" } else { "matrices de 8 x 8" },
-            mas_r = junto_r - 1,
-            mas_junto = junto - 1,
-            salidas = junto_r * junto_t,
-        );
+        if let Some((es_bf16, opt_nax, base_nax)) = nax {
+            let nax_cond = if es_bf16 { "#if defined(OSIR_NAX_ACTIVE) && defined(OSIR_USE_NAX_BF16)" } else { "#ifdef OSIR_NAX_ACTIVE" };
+            let que_nax = if es_bf16 {
+                "matrices bfloat NAX"
+            } else if memoria.is_empty() {
+                "ocho hilos por salida"
+            } else {
+                "matrices de 8 x 8"
+            };
+            let mut tags_nax = String::new();
+            let cuerpo_nax = if let Some(ref opt) = opt_nax {
+                let cond = opt.macro_cond.expect("variante opcional sin macro");
+                let _ = writeln!(tags_nax, "\t// {} {} {} {} {cuantas}", opt.tag, opt.hilos, opt.r, opt.t);
+                let _ = writeln!(tags_nax, "\t// {} {} {} {} {cuantas}", base_nax.tag, base_nax.hilos, base_nax.r, base_nax.t);
+                format!(
+                    "#if defined({cond})\n{}\n#else\n{}\n#endif",
+                    emite_cuerpo_nax_variante(opt, &sub_decl, base, &n, &siempre),
+                    emite_cuerpo_nax_variante(&base_nax, &sub_decl, base, &n, &siempre),
+                )
+            } else {
+                let _ = writeln!(tags_nax, "\t// {} {} {} {} {cuantas}", base_nax.tag, base_nax.hilos, base_nax.r, base_nax.t);
+                emite_cuerpo_nax_variante(&base_nax, &sub_decl, base, &n, &siempre)
+            };
+            let _ = writeln!(
+                text,
+                "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
+                 template <class T> static inline T osir_shfl_xor(T v, uint o) {{ return simd_shuffle_xor(v, ushort(o)); }}\n\
+                 #endif\n\
+                 #if defined(OSIR_USE_NAX) && defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)\n\
+                 #if defined(__has_include) && __has_include(<metal_tensor>) && __has_include(<MetalPerformancePrimitives/MetalPerformancePrimitives.h>)\n\
+                 #include <metal_tensor>\n\
+                 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n\
+                 #ifndef OSIR_NAX_ACTIVE\n\
+                 #define OSIR_NAX_ACTIVE 1\n\
+                 #endif\n\
+                 #endif\n\
+                 #endif\n\
+                 #if defined(OSIR_USE_NAX) && !defined(OSIR_NAX_ACTIVE)\n\
+                 #error \"OSIR_USE_NAX definido sin OSIR_NAX_ACTIVE\"\n\
+                 #endif\n\
+                 // Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`, con ocho cadenas por salida\n\
+                 // Buffers: {desc}\n\
+                 kernel void {name}(\n\
+                 \tdevice {tout}* out_buf [[buffer(0)]],\n\
+                 \tconstant uint& n [[buffer(1)]],\n\
+                 {extra}\
+                 \tuint osir_hilos [[threads_per_grid]],\n\
+                 \tuint osir_tid [[thread_position_in_grid]]) {{\n\
+                 \t// osir-metal4\n\
+                 \t// osir-lanes 32: {que_nax}\n\
+                 {tags_nax}\
+                 \t// osir-grupo {hilos} {r} {t} {cuantas}: hilos de cada grupo, y sus filas de pesos y de entrada\n\
+                 {nax_cond}\n\
+                 {cuerpo_nax}\n\
+                 #else\n\
+                 {memoria}\
+                 \tconst uint osir_lid = osir_tid % {junto}u, osir_lane = osir_tid % 32u, osir_sg = osir_lid / 32u;\n\
+                 \t(void)osir_sg;\n\
+                 {sub_decl}\
+                 {prologo_directo}\
+                 \tconst ulong osir_lo = {base};\n\
+                 \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+                 \tconst ulong osir_n = (ulong)({n});\n\
+                 \tbool osir_ok = osir_n != 0ul && osir_n <= 4294967295ul && osir_hi <= 4294967295ul;\n\
+                 \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+                 \tconst ulong osir_ta = osir_ok ? (ulong)((uint)osir_lo / (uint)osir_n) : 0ul;\n\
+                 \tconst ulong osir_tb = osir_ok ? (ulong)((uint)(osir_hi - 1ul) / (uint)osir_n) : 0ul;\n\
+                 \tconst bool osir_una = osir_ta == osir_tb;\n\
+                 \tosir_ok = osir_ok && (osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n));\n\
+                 \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+                 \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+                 \tconst ulong osir_no = (osir_ob - osir_oa + {mas_r}ul) / {junto_r}ul, osir_nt = (osir_tb - osir_ta + {junto_t}ul) / {junto_t}ul;\n\
+                 \t// Una tesela tras otra, o un elemento por hilo si no se puede ir por teselas.\n\
+                 \tconst ulong osir_fin_k = osir_ok ? osir_no * osir_nt : (ulong)n;\n\
+                 \tconst ulong osir_salto = osir_ok ? (ulong)((osir_hilos + {mas_junto}u) / {junto}u) : (ulong)osir_hilos;\n\
+                 \tfor (ulong osir_k = osir_ok ? (ulong)(osir_tid / {junto}u) : (ulong)osir_tid; osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
+                 \t\tconst ulong osir_o0 = osir_ok ? osir_oa + (ulong)((uint)osir_k % (uint)osir_no) * {junto_r}ul : 0ul;\n\
+                 \t\tconst ulong osir_t0 = osir_ok ? osir_ta + (ulong)((uint)osir_k / (uint)osir_no) * {junto_t}ul : 0ul;\n\
+                 \t\tbool osir_hecho = false;\n\
+                 \t\tif (osir_ok) {{\n\
+                 \t\tconst uint osir_antes = sub;\n\
+                 \t\tuint osir_leido = 0xffffffffu;\n\
+                 \t\tsub = 0u;\n\
+                 {rapida}\n\
+                 {duda}\
+                 \t\tsub = osir_antes;\n\
+                 \t\t}}\n\
+                 \t\tfor (ulong osir_e = osir_ok ? (ulong)osir_lid : 0ul; !osir_hecho && osir_e < (osir_ok ? {salidas}ul : 1ul); osir_e += {junto}ul) {{\n\
+                 \t\tconst ulong osir_o = osir_o0 + osir_e % {junto_r}ul, osir_t = osir_t0 + osir_e / {junto_r}ul;\n\
+                 \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
+                 \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : (uint)osir_k;\n\
+                 \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+                 \t\t(void)idx;\n\
+                 \t\t{{\n{siempre}\n\t\t}}\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 #endif\n\
+                 {sub_flag}\
+                 }}\n",
+                desc = describe(&bufs),
+                mas_r = junto_r - 1,
+                mas_junto = junto - 1,
+                salidas = junto_r * junto_t,
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
+                 template <class T> static inline T osir_shfl_xor(T v, uint o) {{ return simd_shuffle_xor(v, ushort(o)); }}\n\
+                 #endif\n\
+                 // Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`, con ocho cadenas por salida\n\
+                 // Buffers: {desc}\n\
+                 kernel void {name}(\n\
+                 \tdevice {tout}* out_buf [[buffer(0)]],\n\
+                 \tconstant uint& n [[buffer(1)]],\n\
+                 {extra}\
+                 \tuint osir_hilos [[threads_per_grid]],\n\
+                 \tuint osir_tid [[thread_position_in_grid]]) {{\n\
+                 \t// osir-lanes 32: {que}\n\
+                 \t// osir-grupo {hilos} {r} {t} {cuantas}: hilos de cada grupo, y sus filas de pesos y de entrada\n\
+                 {memoria}\
+                 \tconst uint osir_lid = osir_tid % {junto}u, osir_lane = osir_tid % 32u, osir_sg = osir_lid / 32u;\n\
+                 \t(void)osir_sg;\n\
+                 {sub_decl}\
+                 {prologo_directo}\
+                 \tconst ulong osir_lo = {base};\n\
+                 \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+                 \tconst ulong osir_n = (ulong)({n});\n\
+                 \tbool osir_ok = osir_n != 0ul && osir_n <= 4294967295ul && osir_hi <= 4294967295ul;\n\
+                 \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+                 \tconst ulong osir_ta = osir_ok ? (ulong)((uint)osir_lo / (uint)osir_n) : 0ul;\n\
+                 \tconst ulong osir_tb = osir_ok ? (ulong)((uint)(osir_hi - 1ul) / (uint)osir_n) : 0ul;\n\
+                 \tconst bool osir_una = osir_ta == osir_tb;\n\
+                 \tosir_ok = osir_ok && (osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n));\n\
+                 \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+                 \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+                 \tconst ulong osir_no = (osir_ob - osir_oa + {mas_r}ul) / {junto_r}ul, osir_nt = (osir_tb - osir_ta + {junto_t}ul) / {junto_t}ul;\n\
+                 \t// Una tesela tras otra, o un elemento por hilo si no se puede ir por teselas.\n\
+                 \tconst ulong osir_fin_k = osir_ok ? osir_no * osir_nt : (ulong)n;\n\
+                 \tconst ulong osir_salto = osir_ok ? (ulong)((osir_hilos + {mas_junto}u) / {junto}u) : (ulong)osir_hilos;\n\
+                 \tfor (ulong osir_k = osir_ok ? (ulong)(osir_tid / {junto}u) : (ulong)osir_tid; osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
+                 \t\tconst ulong osir_o0 = osir_ok ? osir_oa + (ulong)((uint)osir_k % (uint)osir_no) * {junto_r}ul : 0ul;\n\
+                 \t\tconst ulong osir_t0 = osir_ok ? osir_ta + (ulong)((uint)osir_k / (uint)osir_no) * {junto_t}ul : 0ul;\n\
+                 \t\tbool osir_hecho = false;\n\
+                 \t\tif (osir_ok) {{\n\
+                 \t\tconst uint osir_antes = sub;\n\
+                 \t\tuint osir_leido = 0xffffffffu;\n\
+                 \t\tsub = 0u;\n\
+                 {rapida}\n\
+                 {duda}\
+                 \t\tsub = osir_antes;\n\
+                 \t\t}}\n\
+                 \t\tfor (ulong osir_e = osir_ok ? (ulong)osir_lid : 0ul; !osir_hecho && osir_e < (osir_ok ? {salidas}ul : 1ul); osir_e += {junto}ul) {{\n\
+                 \t\tconst ulong osir_o = osir_o0 + osir_e % {junto_r}ul, osir_t = osir_t0 + osir_e / {junto_r}ul;\n\
+                 \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
+                 \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : (uint)osir_k;\n\
+                 \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+                 \t\t(void)idx;\n\
+                 \t\t{{\n{siempre}\n\t\t}}\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 {sub_flag}\
+                 }}\n",
+                desc = describe(&bufs),
+                que = if memoria.is_empty() { "ocho hilos por salida" } else { "matrices de 8 x 8" },
+                mas_r = junto_r - 1,
+                mas_junto = junto - 1,
+                salidas = junto_r * junto_t,
+            );
+        }
         let kernel = MetalKernel {
             function: fname.clone(),
             name: name.to_string(),
@@ -940,6 +2314,389 @@ impl FnLowerer<'_> {
             lanes: 32,
             tile: r * t,
         };
-        Some((text, kernel, k.subn))
+        Some((text, kernel, usa_subn))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_q4f_module() -> (Module, NodeId, RegionId, HashMap<String, TypeExpr>, TypeExpr) {
+        let mut m = Module::new("q4f_nax_test".to_string(), 1);
+        let sp = Span::default();
+        let u32_t = TypeExpr::Int { signed: false, width: IntWidth::W32, sem: IntSem::Wrap };
+        let u64_t = TypeExpr::u64_wrap();
+        let f16_t = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Ieee754 };
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re4 = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let sem_w = Some(OpSem::Int(IntSem::Wrap));
+        let sem_f = Some(OpSem::Float(FloatSem::Reassoc { ulp: 4 }));
+        let var = |s: &str| Expr::Var(s.to_string());
+        let u32_lit = |v: u64| Expr::Lit(Literal::UInt(v), Some(u32_t.clone()));
+        let add_node = |m: &mut Module, nodes: &mut Vec<NodeId>, b: &str, kind: NodeKind| {
+            let id = m.alloc_node(Node { bindings: vec![b.to_string()], kind, span: sp });
+            nodes.push(id);
+            id
+        };
+
+        let mut fnodes = Vec::new();
+        add_node(&mut m, &mut fnodes, "j", NodeKind::PrimOp { name: "u32.shr".into(), sem: sem_w.clone(), args: vec![var("p"), u32_lit(3)] });
+        add_node(&mut m, &mut fnodes, "wi", NodeKind::PrimOp { name: "u32.add".into(), sem: sem_w.clone(), args: vec![var("wb"), var("j")] });
+        add_node(&mut m, &mut fnodes, "wi64", NodeKind::Cast { target_ty: u64_t.clone(), value: var("wi") });
+        add_node(&mut m, &mut fnodes, "v", NodeKind::Cast { target_ty: u32_t.clone(), value: Expr::Index(Box::new(var("qw")), Box::new(var("wi64"))) });
+        add_node(&mut m, &mut fnodes, "n4", NodeKind::PrimOp { name: "u32.and".into(), sem: None, args: vec![var("p"), u32_lit(7)] });
+        add_node(&mut m, &mut fnodes, "sh", NodeKind::PrimOp { name: "u32.shl".into(), sem: sem_w.clone(), args: vec![var("n4"), u32_lit(2)] });
+        add_node(&mut m, &mut fnodes, "vs", NodeKind::PrimOp { name: "u32.shr".into(), sem: sem_w.clone(), args: vec![var("v"), var("sh")] });
+        add_node(&mut m, &mut fnodes, "q", NodeKind::PrimOp { name: "u32.and".into(), sem: None, args: vec![var("vs"), u32_lit(15)] });
+        add_node(&mut m, &mut fnodes, "qf", NodeKind::Cast { target_ty: f32_re4.clone(), value: var("q") });
+        add_node(&mut m, &mut fnodes, "g", NodeKind::PrimOp { name: "u32.shr".into(), sem: sem_w.clone(), args: vec![var("p"), u32_lit(8)] });
+        add_node(&mut m, &mut fnodes, "gi", NodeKind::PrimOp { name: "u32.add".into(), sem: sem_w.clone(), args: vec![var("gb"), var("g")] });
+        add_node(&mut m, &mut fnodes, "gi64", NodeKind::Cast { target_ty: u64_t.clone(), value: var("gi") });
+        add_node(&mut m, &mut fnodes, "zh", NodeKind::Cast { target_ty: f16_t.clone(), value: Expr::Index(Box::new(var("zp")), Box::new(var("gi64"))) });
+        add_node(&mut m, &mut fnodes, "sh16", NodeKind::Cast { target_ty: f16_t.clone(), value: Expr::Index(Box::new(var("sc")), Box::new(var("gi64"))) });
+        add_node(&mut m, &mut fnodes, "z", NodeKind::Cast { target_ty: f32_re4.clone(), value: var("zh") });
+        add_node(&mut m, &mut fnodes, "s", NodeKind::Cast { target_ty: f32_re4.clone(), value: var("sh16") });
+        add_node(&mut m, &mut fnodes, "c", NodeKind::PrimOp { name: "f32.add".into(), sem: sem_f.clone(), args: vec![var("qf"), var("z")] });
+        add_node(&mut m, &mut fnodes, "w", NodeKind::PrimOp { name: "f32.mul".into(), sem: sem_f.clone(), args: vec![var("c"), var("s")] });
+        add_node(&mut m, &mut fnodes, "xi", NodeKind::PrimOp { name: "u32.add".into(), sem: sem_w.clone(), args: vec![var("xb"), var("p")] });
+        add_node(&mut m, &mut fnodes, "xi64", NodeKind::Cast { target_ty: u64_t.clone(), value: var("xi") });
+        add_node(&mut m, &mut fnodes, "h", NodeKind::PrimOp { name: "f32.mul".into(), sem: sem_f.clone(), args: vec![var("w"), Expr::Index(Box::new(var("x")), Box::new(var("xi64")))] });
+        let fold_body = m.alloc_region(Region {
+            nodes: fnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("h"))]),
+            term_at: WrittenAt::default(),
+        });
+
+        let mut pnodes = Vec::new();
+        add_node(&mut m, &mut pnodes, "e32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("e") });
+        add_node(&mut m, &mut pnodes, "t", NodeKind::PrimOp { name: "u32.div".into(), sem: sem_w.clone(), args: vec![var("e32"), var("n32")] });
+        add_node(&mut m, &mut pnodes, "tb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("t"), var("n32")] });
+        add_node(&mut m, &mut pnodes, "o", NodeKind::PrimOp { name: "u32.sub".into(), sem: sem_w.clone(), args: vec![var("e32"), var("tb")] });
+        add_node(&mut m, &mut pnodes, "xb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("t"), var("k32")] });
+        add_node(&mut m, &mut pnodes, "wb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("o"), var("nw")] });
+        add_node(&mut m, &mut pnodes, "gb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("o"), var("ng")] });
+        add_node(
+            &mut m,
+            &mut pnodes,
+            "acc",
+            NodeKind::Fold {
+                op: ReduceOp::Add,
+                acc_ty: f32_re4.clone(),
+                start: Expr::Lit(Literal::UInt(0), Some(u32_t.clone())),
+                end: var("k32"),
+                init: Expr::Lit(Literal::Float(0.0), Some(f32_re4.clone())),
+                idx_var: "p".into(),
+                body: fold_body,
+                lend: Vec::new(),
+            },
+        );
+        add_node(&mut m, &mut pnodes, "r", NodeKind::Cast { target_ty: f32_ieee.clone(), value: var("acc") });
+        let par_body = m.alloc_region(Region {
+            nodes: pnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("r"))]),
+            term_at: WrittenAt::default(),
+        });
+
+        let mut bnodes = Vec::new();
+        add_node(&mut m, &mut bnodes, "k32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("k") });
+        add_node(&mut m, &mut bnodes, "n32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("n") });
+        add_node(&mut m, &mut bnodes, "nw", NodeKind::PrimOp { name: "u32.shr".into(), sem: sem_w.clone(), args: vec![var("k32"), u32_lit(3)] });
+        add_node(&mut m, &mut bnodes, "ng", NodeKind::PrimOp { name: "u32.shr".into(), sem: sem_w, args: vec![var("k32"), u32_lit(8)] });
+        let par_nid = add_node(
+            &mut m,
+            &mut bnodes,
+            "s1",
+            NodeKind::ParFor {
+                out_region: "RY".into(),
+                out_slice: var("y"),
+                out_state: var("sy"),
+                idx_var: "e".into(),
+                body: par_body,
+            },
+        );
+        let fn_body = m.alloc_region(Region {
+            nodes: bnodes,
+            hints: Vec::new(),
+            term: Terminator::Return(vec![var("s1")]),
+            term_at: WrittenAt::default(),
+        });
+        let mk_sl = |reg: &str, cap, elem: TypeExpr| TypeExpr::Slice { region: reg.into(), cap, elem: Box::new(elem) };
+        let params = vec![
+            ("x".into(), mk_sl("RX", CapMode::Shr, f32_ieee.clone())),
+            ("qw".into(), mk_sl("RQ", CapMode::Shr, u32_t.clone())),
+            ("sc".into(), mk_sl("RS", CapMode::Shr, f16_t.clone())),
+            ("zp".into(), mk_sl("RZ", CapMode::Shr, f16_t)),
+            ("y".into(), mk_sl("RY", CapMode::Mut, f32_ieee.clone())),
+            ("k".into(), u64_t.clone()),
+            ("n".into(), u64_t),
+            ("sy".into(), TypeExpr::StateToken("RY".into())),
+        ];
+        let mut types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+        types.insert("k32".into(), u32_t.clone());
+        types.insert("n32".into(), u32_t.clone());
+        types.insert("nw".into(), u32_t.clone());
+        types.insert("ng".into(), u32_t);
+        m.functions.push(FnDecl {
+            name: "llm_linear_q4f_m".into(),
+            region_params: vec!["RX".into(), "RQ".into(), "RS".into(), "RZ".into(), "RY".into()],
+            params,
+            returns: vec![(None, TypeExpr::StateToken("RY".into()))],
+            where_clauses: Vec::new(),
+            body: fn_body,
+            span: sp,
+        });
+        (m, par_nid, par_body, types, f32_ieee)
+    }
+
+    #[test]
+    fn emite_q4f_nax_en_todas_las_formas() {
+        let (m, par_nid, par_body, types, out_ty) = mk_q4f_module();
+        let func = &m.functions[0];
+        let threads = MetalThreads::LenOf("y".into());
+        for (idx, &filas) in FORMAS.iter().enumerate() {
+            let mut out = MetalOut::default();
+            let fl = FnLowerer { m: &m, func, tg: 256, out: &mut out, k_idx: 0, at: None };
+            let (msl, _kernel, _subn) = fl
+                .matrices(par_nid, ("y", &out_ty), "e", par_body, &types, "osir_loop", &threads, filas)
+                .expect("debe emitir kernel Q4F NAX");
+            assert!(msl.contains("// osir-metal4"), "forma {idx}: falta osir-metal4");
+            assert!(msl.contains("// osir-grupo-nax"), "forma {idx}: falta osir-grupo-nax");
+            assert!(msl.contains("const bool osir_swz ="), "forma {idx}: falta reordenamiento Band-8 osir_swz");
+            assert!(msl.contains("#ifdef OSIR_NAX_ACTIVE"), "forma {idx}: falta OSIR_NAX_ACTIVE");
+            assert!(msl.contains("#else"), "forma {idx}: falta rama #else");
+            assert!(
+                !msl.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)),
+                "forma {idx}: no se admiten caracteres cirílicos"
+            );
+            match idx {
+                0..=3 => {
+                    assert!(msl.contains("simd_sum"), "forma {idx}: falta simd_sum");
+                    assert!(msl.contains("osir-grupo-nax 128 16"), "forma {idx}: grupo incorrecto");
+                }
+                4 => {
+                    assert!(msl.contains("#if defined(OSIR_USE_NAX_8X32)"), "forma {idx}: falta guarda OSIR_USE_NAX_8X32");
+                    assert!(msl.contains("osir-grupo-nax8 128 32 8"), "forma {idx}: falta osir-grupo-nax8");
+                    assert!(msl.contains("osir-grupo-nax 128 32 16"), "forma {idx}: falta respaldo osir-grupo-nax 128 32 16");
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t8, 32, 128") || msl.contains("matmul2d_descriptor(8, 32, 128"), "forma {idx}: falta descriptor 8x32x128");
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t16, 32, 128") || msl.contains("matmul2d_descriptor(16, 32, 128"), "forma {idx}: falta descriptor respaldo 16x32x128");
+                    assert!(msl.contains("execution_simdgroup"), "forma {idx}: falta execution_simdgroup");
+                    assert!(msl.contains("threadgroup half osir_xh[4][8 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en 8x32");
+                    assert!(msl.contains("threadgroup half osir_xh[4][16 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en respaldo 16x32");
+                    assert!(msl.contains("threadgroup float osir_zp[4][32];"), "forma {idx}: falta osir_zp en TG");
+                    assert!(msl.contains("threadgroup float osir_sc[4][32];"), "forma {idx}: falta osir_sc en TG");
+                    assert!(msl.contains("const device float4*"), "forma {idx}: falta ruta float4");
+                    assert!(msl.contains("half4"), "forma {idx}: falta ruta half4");
+                    assert!(msl.contains("0x477fe000u"), "forma {idx}: falta umbral bitmask FP16 0x477fe000u");
+                    assert!(!msl.contains("osir_tiny("), "forma {idx}: no debe usar osir_tiny en FP16");
+                }
+                5 => {
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t16, 32, 128") || msl.contains("matmul2d_descriptor(16, 32, 128"), "forma {idx}: falta descriptor 16x32x128");
+                    assert!(msl.contains("execution_simdgroup"), "forma {idx}: falta execution_simdgroup");
+                    assert!(msl.contains("osir-grupo-nax 128 32 16"), "forma {idx}: grupo incorrecto");
+                    assert!(msl.contains("threadgroup half osir_xh[4][16 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en 16x32");
+                    assert!(msl.contains("threadgroup float osir_zp[4][32];"), "forma {idx}: falta osir_zp en TG");
+                    assert!(msl.contains("threadgroup float osir_sc[4][32];"), "forma {idx}: falta osir_sc en TG");
+                    assert!(msl.contains("const device float4*"), "forma {idx}: falta ruta float4");
+                    assert!(msl.contains("half4"), "forma {idx}: falta ruta half4");
+                    assert!(msl.contains("0x477fe000u"), "forma {idx}: falta umbral bitmask FP16 0x477fe000u");
+                    assert!(!msl.contains("osir_tiny("), "forma {idx}: no debe usar osir_tiny en FP16");
+                }
+                6..=7 => {
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t32, 64, 256") || msl.contains("matmul2d_descriptor(32, 64, 256"), "forma {idx}: falta descriptor 32x64x256");
+                    assert!(msl.contains("execution_simdgroups<4>"), "forma {idx}: falta execution_simdgroups<4>");
+                    assert!(msl.contains("osir-grupo-nax 128 64 32"), "forma {idx}: grupo incorrecto");
+                    assert!(msl.contains("threadgroup half osir_xh[32 * 256] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en 32x64");
+                    assert!(msl.contains("threadgroup float osir_zp[64];"), "forma {idx}: falta osir_zp en TG");
+                    assert!(msl.contains("threadgroup float osir_sc[64];"), "forma {idx}: falta osir_sc en TG");
+                    assert!(msl.contains("const device float4*"), "forma {idx}: falta ruta float4");
+                    assert!(msl.contains("half4"), "forma {idx}: falta ruta half4");
+                    assert!(msl.contains("0x477fe000u"), "forma {idx}: falta umbral bitmask FP16 0x477fe000u");
+                    assert!(!msl.contains("osir_tiny("), "forma {idx}: no debe usar osir_tiny en FP16");
+                }
+                8 => {
+                    assert!(msl.contains("#if defined(OSIR_USE_NAX_64X64)"), "forma {idx}: falta guarda OSIR_USE_NAX_64X64");
+                    assert!(msl.contains("osir-grupo-nax64 128 64 64"), "forma {idx}: falta osir-grupo-nax64");
+                    assert!(msl.contains("osir-grupo-nax 128 64 32"), "forma {idx}: falta respaldo osir-grupo-nax 128 64 32");
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t64, 64, 128") || msl.contains("matmul2d_descriptor(64, 64, 128"), "forma {idx}: falta descriptor 64x64x128");
+                    assert!(msl.contains("matmul2d_descriptor(\n\t\t\t\t32, 64, 256") || msl.contains("matmul2d_descriptor(32, 64, 256"), "forma {idx}: falta descriptor respaldo 32x64x256");
+                    assert!(msl.contains("execution_simdgroups<4>"), "forma {idx}: falta execution_simdgroups<4>");
+                    assert!(msl.contains("threadgroup half osir_xh[64 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en 64x64");
+                    assert!(msl.contains("threadgroup half osir_xh[32 * 256] __attribute__((aligned(16)));"), "forma {idx}: falta aligned(16) en respaldo 32x64");
+                    assert!(msl.contains("threadgroup float osir_zp[64];"), "forma {idx}: falta osir_zp en TG");
+                    assert!(msl.contains("threadgroup float osir_sc[64];"), "forma {idx}: falta osir_sc en TG");
+                    assert!(msl.contains("const device float4*"), "forma {idx}: falta ruta float4");
+                    assert!(msl.contains("half4"), "forma {idx}: falta ruta half4");
+                    assert!(msl.contains("0x477fe000u"), "forma {idx}: falta umbral bitmask FP16 0x477fe000u");
+                    assert!(!msl.contains("osir_tiny("), "forma {idx}: no debe usar osir_tiny en FP16");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn mk_bf16_module() -> (Module, NodeId, RegionId, HashMap<String, TypeExpr>, TypeExpr) {
+        let mut m = Module::new("bf16_nax_test".to_string(), 1);
+        let sp = Span::default();
+        let u16_t = TypeExpr::Int { signed: false, width: IntWidth::W16, sem: IntSem::Wrap };
+        let u32_t = TypeExpr::Int { signed: false, width: IntWidth::W32, sem: IntSem::Wrap };
+        let u64_t = TypeExpr::u64_wrap();
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re4 = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let sem_w = Some(OpSem::Int(IntSem::Wrap));
+        let sem_f_ieee = Some(OpSem::Float(FloatSem::Ieee754));
+        let sem_f_re4 = Some(OpSem::Float(FloatSem::Reassoc { ulp: 4 }));
+        let var = |s: &str| Expr::Var(s.to_string());
+        let u32_lit = |v: u64| Expr::Lit(Literal::UInt(v), Some(u32_t.clone()));
+        let add_node = |m: &mut Module, nodes: &mut Vec<NodeId>, b: &str, kind: NodeKind| {
+            let id = m.alloc_node(Node { bindings: vec![b.to_string()], kind, span: sp });
+            nodes.push(id);
+            id
+        };
+
+        let mut fnodes = Vec::new();
+        add_node(&mut m, &mut fnodes, "wi", NodeKind::PrimOp { name: "u32.add".into(), sem: sem_w.clone(), args: vec![var("wb"), var("p")] });
+        add_node(&mut m, &mut fnodes, "wi64", NodeKind::Cast { target_ty: u64_t.clone(), value: var("wi") });
+        add_node(&mut m, &mut fnodes, "wu", NodeKind::Cast { target_ty: u32_t.clone(), value: Expr::Index(Box::new(var("w")), Box::new(var("wi64"))) });
+        add_node(&mut m, &mut fnodes, "wbits", NodeKind::PrimOp { name: "u32.shl".into(), sem: sem_w.clone(), args: vec![var("wu"), u32_lit(16)] });
+        add_node(&mut m, &mut fnodes, "wf", NodeKind::PrimOp { name: "f32.from_bits".into(), sem: sem_f_ieee, args: vec![var("wbits")] });
+        add_node(&mut m, &mut fnodes, "xi", NodeKind::PrimOp { name: "u32.add".into(), sem: sem_w.clone(), args: vec![var("xb"), var("p")] });
+        add_node(&mut m, &mut fnodes, "xi64", NodeKind::Cast { target_ty: u64_t.clone(), value: var("xi") });
+        add_node(&mut m, &mut fnodes, "h", NodeKind::PrimOp { name: "f32.mul".into(), sem: sem_f_re4, args: vec![var("wf"), Expr::Index(Box::new(var("x")), Box::new(var("xi64")))] });
+        let fold_body = m.alloc_region(Region {
+            nodes: fnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("h"))]),
+            term_at: WrittenAt::default(),
+        });
+
+        let mut pnodes = Vec::new();
+        add_node(&mut m, &mut pnodes, "e32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("e") });
+        add_node(&mut m, &mut pnodes, "t", NodeKind::PrimOp { name: "u32.div".into(), sem: sem_w.clone(), args: vec![var("e32"), var("n32")] });
+        add_node(&mut m, &mut pnodes, "tb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("t"), var("n32")] });
+        add_node(&mut m, &mut pnodes, "o", NodeKind::PrimOp { name: "u32.sub".into(), sem: sem_w.clone(), args: vec![var("e32"), var("tb")] });
+        add_node(&mut m, &mut pnodes, "xb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w.clone(), args: vec![var("t"), var("k32")] });
+        add_node(&mut m, &mut pnodes, "wb", NodeKind::PrimOp { name: "u32.mul".into(), sem: sem_w, args: vec![var("o"), var("k32")] });
+        add_node(
+            &mut m,
+            &mut pnodes,
+            "acc",
+            NodeKind::Fold {
+                op: ReduceOp::Add,
+                acc_ty: f32_re4.clone(),
+                start: Expr::Lit(Literal::UInt(0), Some(u32_t.clone())),
+                end: var("k32"),
+                init: Expr::Lit(Literal::Float(0.0), Some(f32_re4)),
+                idx_var: "p".into(),
+                body: fold_body,
+                lend: Vec::new(),
+            },
+        );
+        add_node(&mut m, &mut pnodes, "r", NodeKind::Cast { target_ty: f32_ieee.clone(), value: var("acc") });
+        let par_body = m.alloc_region(Region {
+            nodes: pnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("r"))]),
+            term_at: WrittenAt::default(),
+        });
+
+        let mut bnodes = Vec::new();
+        add_node(&mut m, &mut bnodes, "k32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("k") });
+        add_node(&mut m, &mut bnodes, "n32", NodeKind::Cast { target_ty: u32_t.clone(), value: var("n") });
+        let par_nid = add_node(
+            &mut m,
+            &mut bnodes,
+            "s1",
+            NodeKind::ParFor {
+                out_region: "RY".into(),
+                out_slice: var("y"),
+                out_state: var("sy"),
+                idx_var: "e".into(),
+                body: par_body,
+            },
+        );
+        let fn_body = m.alloc_region(Region {
+            nodes: bnodes,
+            hints: Vec::new(),
+            term: Terminator::Return(vec![var("s1")]),
+            term_at: WrittenAt::default(),
+        });
+        let mk_sl = |reg: &str, cap, elem: TypeExpr| TypeExpr::Slice { region: reg.into(), cap, elem: Box::new(elem) };
+        let params = vec![
+            ("x".into(), mk_sl("RX", CapMode::Shr, f32_ieee.clone())),
+            ("w".into(), mk_sl("RW", CapMode::Shr, u16_t)),
+            ("y".into(), mk_sl("RY", CapMode::Mut, f32_ieee.clone())),
+            ("k".into(), u64_t.clone()),
+            ("n".into(), u64_t),
+            ("sy".into(), TypeExpr::StateToken("RY".into())),
+        ];
+        let mut types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+        types.insert("k32".into(), u32_t.clone());
+        types.insert("n32".into(), u32_t);
+        m.functions.push(FnDecl {
+            name: "llm_linear_bf16_m".into(),
+            region_params: vec!["RX".into(), "RW".into(), "RY".into()],
+            params,
+            returns: vec![(None, TypeExpr::StateToken("RY".into()))],
+            where_clauses: Vec::new(),
+            body: fn_body,
+            span: sp,
+        });
+        (m, par_nid, par_body, types, f32_ieee)
+    }
+
+    #[test]
+    fn emite_bf16_nax_en_formas_matrices() {
+        let (m, par_nid, par_body, types, out_ty) = mk_bf16_module();
+        let func = &m.functions[0];
+        let threads = MetalThreads::LenOf("y".into());
+        for (idx, &filas) in FORMAS.iter().enumerate() {
+            let mut out = MetalOut::default();
+            let fl = FnLowerer { m: &m, func, tg: 256, out: &mut out, k_idx: 0, at: None };
+            let (msl, _kernel, _subn) = fl
+                .matrices(par_nid, ("y", &out_ty), "e", par_body, &types, "osir_loop", &threads, filas)
+                .expect("debe emitir kernel BF16");
+            assert!(!msl.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "forma {idx}: no se admiten caracteres cirílicos");
+            match idx {
+                0..=3 => {
+                    assert!(!msl.contains("OSIR_USE_NAX_BF16"), "forma {idx}: debe seguir en Metal 3");
+                }
+                4 => {
+                    assert!(msl.contains("#if defined(OSIR_NAX_ACTIVE) && defined(OSIR_USE_NAX_BF16)"), "forma {idx}: falta guarda OSIR_USE_NAX_BF16");
+                    assert!(msl.contains("// osir-grupo-nax-bf16-8 128 32 8"), "forma {idx}: falta tag bf16-8");
+                    assert!(msl.contains("// osir-grupo 256 32 8"), "forma {idx}: falta respaldo osir-grupo 256 32 8");
+                    assert!(msl.contains("threadgroup bfloat osir_xb[4][8 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta osir_xb 8x32");
+                    assert!(msl.contains("threadgroup uint osir_dudas[8];"), "forma {idx}: falta osir_dudas[8]");
+                    assert!(msl.contains("osir_bad_out"), "forma {idx}: falta verificación de finitud de salida");
+                    assert!(msl.contains("device bfloat"), "forma {idx}: falta tensor device bfloat");
+                }
+                5 => {
+                    assert!(msl.contains("#if defined(OSIR_NAX_ACTIVE) && defined(OSIR_USE_NAX_BF16)"), "forma {idx}: falta guarda OSIR_USE_NAX_BF16");
+                    assert!(msl.contains("// osir-grupo-nax-bf16-16 128 32 16"), "forma {idx}: falta tag bf16-16");
+                    assert!(msl.contains("// osir-grupo 256 32 16"), "forma {idx}: falta respaldo osir-grupo 256 32 16");
+                    assert!(msl.contains("threadgroup bfloat osir_xb[4][16 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta osir_xb 16x32");
+                    assert!(msl.contains("threadgroup uint osir_dudas[8];"), "forma {idx}: falta osir_dudas[8]");
+                    assert!(msl.contains("osir_bad_out"), "forma {idx}: falta verificación de finitud de salida");
+                }
+                6..=8 => {
+                    assert!(msl.contains("#if defined(OSIR_NAX_ACTIVE) && defined(OSIR_USE_NAX_BF16)"), "forma {idx}: falta guarda OSIR_USE_NAX_BF16");
+                    assert!(msl.contains("// osir-grupo-nax-bf16-32 128 64 32"), "forma {idx}: falta tag bf16-32");
+                    let respaldo = match idx {
+                        6 => "// osir-grupo 256 32 32",
+                        7 => "// osir-grupo 256 128 32",
+                        8 => "// osir-grupo 256 64 64",
+                        _ => unreachable!(),
+                    };
+                    assert!(msl.contains(respaldo), "forma {idx}: falta respaldo {respaldo}");
+                    assert!(msl.contains("threadgroup bfloat osir_xb[32 * 128] __attribute__((aligned(16)));"), "forma {idx}: falta osir_xb 32x64");
+                    assert!(msl.contains("threadgroup uint osir_dudas[4];"), "forma {idx}: falta osir_dudas[4]");
+                    assert!(msl.contains("execution_simdgroups<4>"), "forma {idx}: falta execution_simdgroups<4>");
+                    assert!(msl.contains("3.402823466e38f"), "forma {idx}: falta verificación de finitud de salida");
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 }

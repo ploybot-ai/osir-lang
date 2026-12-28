@@ -370,23 +370,40 @@ impl Em<'_> {
                 emit(b, format!("{n1} = call i64 @llvm.umax.i64(i64 {n}, i64 1)"));
                 emit(b, format!("{filas} = udiv i64 {total}, {n1}"));
                 let formas: Vec<String> = otras.iter().map(|k| self.device_blob(k.src.as_bytes())).collect();
-                let mut elegido = shader;
-                let cortas = std::env::var("OSIR_METAL_CORTAS").as_deref() != Ok("0");
-                let tabla: &[(u32, u32, usize)] = if cortas { &metal::DESDE_CORTAS } else { &metal::DESDE };
-                for &(desde, de_pesos, forma) in tabla {
-                    let (mut vale, sig) = (self.tmp("filas"), self.tmp("shader"));
-                    let k = &formas[forma - 1];
-                    emit(b, format!("{vale} = icmp uge i64 {filas}, {desde}"));
-                    if de_pesos > 1 {
-                        let (pesos, ambas) = (self.tmp("pesos"), self.tmp("ambas"));
-                        emit(b, format!("{pesos} = icmp uge i64 {n}, {de_pesos}"));
-                        emit(b, format!("{ambas} = and i1 {vale}, {pesos}"));
-                        vale = ambas;
+                let mut emitir_tabla = |tabla: &[(u32, u32, usize)]| {
+                    let mut elegido = shader.clone();
+                    for &(desde, de_pesos, forma) in tabla {
+                        let (mut vale, sig) = (self.tmp("filas"), self.tmp("shader"));
+                        let k = &formas[forma - 1];
+                        emit(b, format!("{vale} = icmp uge i64 {filas}, {desde}"));
+                        if de_pesos > 1 {
+                            let (pesos, ambas) = (self.tmp("pesos"), self.tmp("ambas"));
+                            emit(b, format!("{pesos} = icmp uge i64 {n}, {de_pesos}"));
+                            emit(b, format!("{ambas} = and i1 {vale}, {pesos}"));
+                            vale = ambas;
+                        }
+                        emit(b, format!("{sig} = select i1 {vale}, ptr {k}, ptr {elegido}"));
+                        elegido = sig;
                     }
-                    emit(b, format!("{sig} = select i1 {vale}, ptr {k}, ptr {elegido}"));
-                    elegido = sig;
+                    elegido
+                };
+                let cortas = std::env::var("OSIR_METAL_CORTAS").as_deref() != Ok("0");
+                let tiene_nax = otras.iter().any(|k| k.src.contains("osir-metal4"));
+                if cortas && tiene_nax {
+                    // En Metal 3/M4 se mantiene `DESDE_CORTAS`; en Metal 4 NAX se usa `DESDE`
+                    // para aprovechar las teselas anchas 32x64 y 64x64 desde 17 y 33 filas.
+                    let elegido_cortas = emitir_tabla(&metal::DESDE_CORTAS);
+                    let elegido_nax = emitir_tabla(&metal::DESDE);
+                    self.decl("declare i64 @osir_rt_gpu_query(i32)".into());
+                    let (nax_q, es_nax, elegido) = (self.tmp("nax_q"), self.tmp("es_nax"), self.tmp("shader"));
+                    emit(b, format!("{nax_q} = call i64 @osir_rt_gpu_query(i32 8)"));
+                    emit(b, format!("{es_nax} = icmp ne i64 {nax_q}, 0"));
+                    emit(b, format!("{elegido} = select i1 {es_nax}, ptr {elegido_nax}, ptr {elegido_cortas}"));
+                    elegido
+                } else {
+                    let tabla: &[(u32, u32, usize)] = if cortas { &metal::DESDE_CORTAS } else { &metal::DESDE };
+                    emitir_tabla(tabla)
                 }
-                elegido
             }
             _ => shader,
         };

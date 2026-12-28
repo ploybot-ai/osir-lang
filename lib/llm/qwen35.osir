@@ -188,13 +188,9 @@ where disjoint(R0, RY), disjoint(R1, RY), disjoint(R2, RY), disjoint(RX, RY), di
   return (%sy1, %sd1)
 }
 
-; Inversa de la norma de cada fila de d elementos separadas `stride`:
-;   r[h] = 1 / sqrt(Σ_i x[h·stride + i]² / div + eps)
-; div = 1 para la norma L2 de q y k de la DeltaNet; div = d para RMSNorm.
-; Si eps >= 1e-12, anula normales mínimos (|x| < 1e-18) cuyo cuadrado (< 1e-36) no
-; afecta al resultado pero dispararía el aviso de subnormal en Metal; los subnormales
-; reales (0 < |x| < 2^-126) siguen activando `osir_lt` -> repetición en CPU.
-fn q35_row_inv<RX, RR>(
+; Inversa de la norma para filas anchas (d >= 1024, p. ej. RMSNorm con d = 6656):
+; el sufijo `_ancho` permite al backend Metal repartir cada fila entre 256 hilos.
+fn q35_row_inv_ancho<RX, RR>(
   x: slice<RX, shr, f32<ieee754>>,
   r: slice<RR, mut, f32<ieee754>>,
   d: u64<wrap>,
@@ -230,6 +226,58 @@ where disjoint(RX, RR)
     %inv = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
     yield %inv
   }
+  return (%s1)
+}
+
+; Inversa de la norma de cada fila de d elementos separadas `stride`:
+;   r[h] = 1 / sqrt(Σ_i x[h·stride + i]² / div + eps)
+; div = 1 para la norma L2 de q y k de la DeltaNet; div = d para RMSNorm.
+; Si eps >= 1e-12, anula normales mínimos (|x| < 1e-18) cuyo cuadrado (< 1e-36) no
+; afecta al resultado pero dispararía el aviso de subnormal en Metal; los subnormales
+; reales (0 < |x| < 2^-126) siguen activando `osir_lt` -> repetición en CPU.
+fn q35_row_inv<RX, RR>(
+  x: slice<RX, shr, f32<ieee754>>,
+  r: slice<RR, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  stride: u64<wrap>,
+  div: f32<ieee754>,
+  eps: f32<ieee754>,
+  sr: st<RR>
+) -> (sr': st<RR>)
+where disjoint(RX, RR)
+{
+  %es_ancho = u64.ge(d, 1024:u64<wrap>)
+  %s1 = gamma(%es_ancho, then = {
+    %sa = call q35_row_inv_ancho<RX, RR>(x, r, d, stride, div, eps, sr)
+    yield %sa
+  }, else = {
+    %d32 = cast<u32<wrap>>(d)
+    %st32 = cast<u32<wrap>>(stride)
+    %use_th = f32.ge<ieee754>(eps, 0.000000000001:f32<ieee754>)
+    %thresh = select(%use_th, 0.000000000000000001:f32<ieee754>, 0.0:f32<ieee754>)
+    %sb = par_for<RR>(out = (r, sr)) |%h| {
+      %h32 = cast<u32<wrap>>(%h)
+      %xb = u32.mul<wrap>(%h32, %st32)
+      %ss = fold<+, f32<reassoc(ulp=4)>>(0..%d32, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+        %xi = u32.add<wrap>(%xb, %i)
+        %xi64 = cast<u64<wrap>>(%xi)
+        %xv = cast<f32<ieee754>>(x[%xi64])
+        %av = f32.abs<ieee754>(%xv)
+        %tiny = f32.lt<ieee754>(%av, %thresh)
+        %vf = select(%tiny, 0.0:f32<ieee754>, %xv)
+        %v = cast<f32<reassoc(ulp=4)>>(%vf)
+        %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+        yield %sq
+      }
+      %s = cast<f32<ieee754>>(%ss)
+      %m = f32.div<ieee754>(%s, div)
+      %me = f32.add<ieee754>(%m, eps)
+      %rt = f32.sqrt<ieee754>(%me)
+      %inv = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
+      yield %inv
+    }
+    yield %sb
+  })
   return (%s1)
 }
 
@@ -2140,6 +2188,7 @@ where disjoint(RP, RY), disjoint(RV, RY), disjoint(RX, RY)
     %pb = u32.mul<wrap>(%hh, %ln32)
     %kvd = u32.mul<wrap>(%kv, %dh32)
     %vb = u32.add<wrap>(%kvd, %i)
+    ; Dos `fold` en paralelo para que Metal reduzca con `simd_sum` de 32 carriles cuando `ln` es grande.
     %den = fold<+, f32<reassoc(ulp=4)>>(0..%ln32, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
       %pi = u32.add<wrap>(%pb, %j)
       %pi64 = cast<u64<wrap>>(%pi)
@@ -2165,7 +2214,7 @@ where disjoint(RP, RY), disjoint(RV, RY), disjoint(RX, RY)
     %gi = u32.add<wrap>(%gb1, %i)
     %gi64 = cast<u64<wrap>>(%gi)
     %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gate[%gi64])
-    %ex = call llm_expf<>(%ng)
+    %ex = call llm_exp_rapido<>(%ng)
     %gden = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
     %out = f32.div<ieee754>(%att, %gden)
     yield %out
@@ -2202,31 +2251,37 @@ where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY), disjoint(RX, RY)
     %hdh = u32.mul<wrap>(%hh, %dh32)
     %i = u32.sub<wrap>(%e32, %hdh)
     %mb = u32.mul<wrap>(%hh, %nc32)
-    %mx = fold<max, f32<ieee754>>(0..%nc32, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+    ; Una sola pasada en línea sobre `0..nc`: un único `llm_exp_rapido` por trozo, una lectura de `pm` y
+    ; `lanes=1` en Metal para leer `po` coalescido, difundir `pm`/`pl` y evitar carriles ociosos
+    ; o shuffles cuando `nc < 32`. Usa `f32.mul<ieee754>` para evitar `osir_fma` (`dos_vueltas` aún puede activarse vía `granos::sin_sobras`).
+    (%mx, %den, %num) = theta_while(max = nc, init = (-100000000000000000000000000000000000000.0:f32<ieee754>, 0.0:f32<reassoc(ulp=4)>, 0.0:f32<reassoc(ulp=4)>)) |%ci64, (%mx0, %den0, %num0)| {
+      %ci = cast<u32<wrap>>(%ci64)
       %mi = u32.add<wrap>(%mb, %ci)
       %mi64 = cast<u64<wrap>>(%mi)
-      yield pm[%mi64]
-    }
-    %den = fold<+, f32<reassoc(ulp=4)>>(0..%nc32, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
-      %mi = u32.add<wrap>(%mb, %ci)
-      %mi64 = cast<u64<wrap>>(%mi)
-      %dm = f32.sub<ieee754>(pm[%mi64], %mx)
-      %w = call llm_expf<>(%dm)
-      %wl = f32.mul<ieee754>(%w, pl[%mi64])
-      %r = cast<f32<reassoc(ulp=4)>>(%wl)
-      yield %r
-    }
-    %num = fold<+, f32<reassoc(ulp=4)>>(0..%nc32, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
-      %mi = u32.add<wrap>(%mb, %ci)
-      %mi64 = cast<u64<wrap>>(%mi)
-      %dm = f32.sub<ieee754>(pm[%mi64], %mx)
-      %w = call llm_expf<>(%dm)
       %oi0 = u32.mul<wrap>(%ci, %paso)
       %oi = u32.add<wrap>(%oi0, %e32)
       %oi64 = cast<u64<wrap>>(%oi)
-      %wo = f32.mul<ieee754>(%w, po[%oi64])
-      %r = cast<f32<reassoc(ulp=4)>>(%wo)
-      yield %r
+      %m = cast<f32<ieee754>>(pm[%mi64])
+      %m_gt = f32.gt<ieee754>(%m, %mx0)
+      %mx1 = select(%m_gt, %m, %mx0)
+      %lo = select(%m_gt, %mx0, %m)
+      %dm = f32.sub<ieee754>(%lo, %mx1)
+      %ec = call llm_exp_rapido<>(%dm)
+      %alpha = select(%m_gt, %ec, 1.0:f32<ieee754>)
+      %wc = select(%m_gt, 1.0:f32<ieee754>, %ec)
+      %d0 = cast<f32<ieee754>>(%den0)
+      %n0 = cast<f32<ieee754>>(%num0)
+      %ds = f32.mul<ieee754>(%d0, %alpha)
+      %wl = f32.mul<ieee754>(%wc, pl[%mi64])
+      %dsr = cast<f32<reassoc(ulp=4)>>(%ds)
+      %wlr = cast<f32<reassoc(ulp=4)>>(%wl)
+      %den1 = f32.add<reassoc(ulp=4)>(%dsr, %wlr)
+      %ns = f32.mul<ieee754>(%n0, %alpha)
+      %wo = f32.mul<ieee754>(%wc, po[%oi64])
+      %nsr = cast<f32<reassoc(ulp=4)>>(%ns)
+      %wor = cast<f32<reassoc(ulp=4)>>(%wo)
+      %num1 = f32.add<reassoc(ulp=4)>(%nsr, %wor)
+      yield (continue = true, next_mx0 = %mx1, next_den0 = %den1, next_num0 = %num1)
     }
     %n = cast<f32<ieee754>>(%num)
     %dd = cast<f32<ieee754>>(%den)
@@ -2236,7 +2291,7 @@ where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY), disjoint(RX, RY)
     %gi = u32.add<wrap>(%gb1, %i)
     %gi64 = cast<u64<wrap>>(%gi)
     %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gate[%gi64])
-    %ex = call llm_expf<>(%ng)
+    %ex = call llm_exp_rapido<>(%ng)
     %gden = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
     %out = f32.div<ieee754>(%att, %gden)
     yield %out
@@ -2519,7 +2574,7 @@ where disjoint(RS, RP), disjoint(RM, RP), len(s) == len(p)
 }
 
 ; Como `llm_attn_chunk_out`, con cuentas de 32 bits. En GPU Apple unificada delega en `llm_attn_chunk_out_m`
-; (`mma(auto)`), manteniendo los mismos bits que `llm_attn_chunk_out`.
+; (`mma(auto)`) cuando `nh / nkv >= 64` y el trozo es múltiplo de 32, manteniendo los mismos bits que `llm_attn_chunk_out`.
 fn q35_attn_chunk_out_u32<RP, RV, RO>(
   p: slice<RP, shr, f32<ieee754>>,
   v: slice<RV, shr, f16<ieee754>>,
@@ -2551,6 +2606,9 @@ where disjoint(RP, RO), disjoint(RV, RO)
   %s_out = gamma(%try_m, then = {
     %rem = u64.rem<wrap>(nh, nkv)
     %div_ok = u64.eq(%rem, 0:u64<wrap>)
+    %grp64 = u64.div<wrap>(nh, nkv)
+    %grp_ok = u64.ge(%grp64, 64:u64<wrap>)
+    %div_grp = bool.and(%div_ok, %grp_ok)
     %hd = u64.mul<wrap>(nh, dh)
     %kd = u64.mul<wrap>(nkv, dh)
     %lp_tot = slice.len(p)
@@ -2570,18 +2628,25 @@ where disjoint(RP, RO), disjoint(RV, RO)
     %c4 = u64.le(%lp_tot, 2147483647:u64<wrap>)
     %c5 = u64.le(%lv_tot, 2147483647:u64<wrap>)
     %c6 = u64.le(%lpo_tot, 2147483647:u64<wrap>)
+    %c_rem = u64.and(c, 31:u64<wrap>)
+    %c_m32 = u64.eq(%c_rem, 0:u64<wrap>)
+    %l_rem = u64.and(l, 31:u64<wrap>)
+    %l_m32 = u64.eq(%l_rem, 0:u64<wrap>)
+    %multi = u64.gt(%nc, 1:u64<wrap>)
+    %len_ok = bool.or(%multi, %l_m32)
+    %m32_ok = bool.and(%c_m32, %len_ok)
     %ok_nc = bool.and(%nc_nz, %c0)
-    %ok0 = bool.and(%div_ok, %ok_nc)
+    %ok0 = bool.and(%div_grp, %ok_nc)
     %ok1 = bool.and(%c1, %c2)
     %ok2 = bool.and(%c3, %c4)
     %ok3 = bool.and(%c5, %c6)
     %ok01 = bool.and(%ok0, %ok1)
     %ok23 = bool.and(%ok2, %ok3)
-    %ok = bool.and(%ok01, %ok23)
+    %ok_m32 = bool.and(%ok23, %m32_ok)
+    %ok = bool.and(%ok01, %ok_m32)
     %sm = gamma(%ok, then = {
-      %grp = u64.div<wrap>(nh, nkv)
-      %gl = u64.mul<wrap>(%grp, l)
-      %lpo = u64.mul<wrap>(%grp, dh)
+      %gl = u64.mul<wrap>(%grp64, l)
+      %lpo = u64.mul<wrap>(%grp64, dh)
       %total = u64.mul<wrap>(%nc, nkv)
       %s_m = theta_while(max = %total, init = so) |%idx, %sx| {
         %ci = u64.div<wrap>(%idx, nkv)
@@ -2598,7 +2663,7 @@ where disjoint(RP, RO), disjoint(RV, RO)
         %iv = u64.add<wrap>(%jkd, %gdh)
         %lv = u64.sub<wrap>(%lv_tot, %iv)
         %cnh = u64.mul<wrap>(%ci, nh)
-        %gg = u64.mul<wrap>(%g, %grp)
+        %gg = u64.mul<wrap>(%g, %grp64)
         %ch = u64.add<wrap>(%cnh, %gg)
         %ipo = u64.mul<wrap>(%ch, dh)
         %pg = slice.sub(p, %ip, %lp)
@@ -2793,31 +2858,37 @@ where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY), disjoint(RX, RY)
     %mb = u32.mul<wrap>(%tt, %nc32)
     %od = u32.mul<wrap>(%tt, %dh32)
     %ob = u32.add<wrap>(%od, %i)
-    %mx = fold<max, f32<ieee754>>(0..%nc32, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+    ; Una sola pasada en línea sobre `0..nc`: un único `llm_exp_rapido` por trozo, una lectura de `pm` y
+    ; `lanes=1` en Metal para leer `po` coalescido, difundir `pm`/`pl` y evitar carriles ociosos
+    ; o shuffles cuando `nc < 32`. Usa `f32.mul<ieee754>` para evitar `osir_fma` (`dos_vueltas` aún puede activarse vía `granos::sin_sobras`).
+    (%mx, %den, %num) = theta_while(max = nc, init = (-100000000000000000000000000000000000000.0:f32<ieee754>, 0.0:f32<reassoc(ulp=4)>, 0.0:f32<reassoc(ulp=4)>)) |%ci64, (%mx0, %den0, %num0)| {
+      %ci = cast<u32<wrap>>(%ci64)
       %mi = u32.add<wrap>(%mb, %ci)
       %mi64 = cast<u64<wrap>>(%mi)
-      yield pm[%mi64]
-    }
-    %den = fold<+, f32<reassoc(ulp=4)>>(0..%nc32, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
-      %mi = u32.add<wrap>(%mb, %ci)
-      %mi64 = cast<u64<wrap>>(%mi)
-      %dm = f32.sub<ieee754>(pm[%mi64], %mx)
-      %w = call llm_expf<>(%dm)
-      %wl = f32.mul<ieee754>(%w, pl[%mi64])
-      %r = cast<f32<reassoc(ulp=4)>>(%wl)
-      yield %r
-    }
-    %num = fold<+, f32<reassoc(ulp=4)>>(0..%nc32, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
-      %mi = u32.add<wrap>(%mb, %ci)
-      %mi64 = cast<u64<wrap>>(%mi)
-      %dm = f32.sub<ieee754>(pm[%mi64], %mx)
-      %w = call llm_expf<>(%dm)
       %oi0 = u32.mul<wrap>(%ci, %paso)
       %oi = u32.add<wrap>(%oi0, %ob)
       %oi64 = cast<u64<wrap>>(%oi)
-      %wo = f32.mul<ieee754>(%w, po[%oi64])
-      %r = cast<f32<reassoc(ulp=4)>>(%wo)
-      yield %r
+      %m = cast<f32<ieee754>>(pm[%mi64])
+      %m_gt = f32.gt<ieee754>(%m, %mx0)
+      %mx1 = select(%m_gt, %m, %mx0)
+      %lo = select(%m_gt, %mx0, %m)
+      %dm = f32.sub<ieee754>(%lo, %mx1)
+      %ec = call llm_exp_rapido<>(%dm)
+      %alpha = select(%m_gt, %ec, 1.0:f32<ieee754>)
+      %wc = select(%m_gt, 1.0:f32<ieee754>, %ec)
+      %d0 = cast<f32<ieee754>>(%den0)
+      %n0 = cast<f32<ieee754>>(%num0)
+      %ds = f32.mul<ieee754>(%d0, %alpha)
+      %wl = f32.mul<ieee754>(%wc, pl[%mi64])
+      %dsr = cast<f32<reassoc(ulp=4)>>(%ds)
+      %wlr = cast<f32<reassoc(ulp=4)>>(%wl)
+      %den1 = f32.add<reassoc(ulp=4)>(%dsr, %wlr)
+      %ns = f32.mul<ieee754>(%n0, %alpha)
+      %wo = f32.mul<ieee754>(%wc, po[%oi64])
+      %nsr = cast<f32<reassoc(ulp=4)>>(%ns)
+      %wor = cast<f32<reassoc(ulp=4)>>(%wo)
+      %num1 = f32.add<reassoc(ulp=4)>(%nsr, %wor)
+      yield (continue = true, next_mx0 = %mx1, next_den0 = %den1, next_num0 = %num1)
     }
     %n = cast<f32<ieee754>>(%num)
     %dd = cast<f32<ieee754>>(%den)
@@ -2829,7 +2900,7 @@ where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY), disjoint(RX, RY)
     %gi = u32.add<wrap>(%gb2, %i)
     %gi64 = cast<u64<wrap>>(%gi)
     %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gate[%gi64])
-    %ex = call llm_expf<>(%ng)
+    %ex = call llm_exp_rapido<>(%ng)
     %gden = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
     %out = f32.div<ieee754>(%att, %gden)
     yield %out

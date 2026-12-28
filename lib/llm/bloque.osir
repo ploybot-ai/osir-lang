@@ -85,6 +85,48 @@ where disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY), disjoint(RC, RY), di
   return (%s1)
 }
 
+; Lo mismo que `llm_bloque_q` cuando no hay RoPE (`paso == 0`): solo la norma y el peso, sin leer
+; el compañero ni las tablas de coseno y seno.
+fn llm_bloque_q_sin_rope<RX, RR, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  r: slice<RR, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  nt: u64<wrap>,
+  ancho: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %nt32 = cast<u32<wrap>>(nt)
+  %an32 = cast<u32<wrap>>(ancho)
+  %porf = u32.div<wrap>(%an32, %d32)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %ht = u32.div<wrap>(%e32, %d32)
+    %hd = u32.mul<wrap>(%ht, %d32)
+    %j = u32.sub<wrap>(%e32, %hd)
+    %h = u32.div<wrap>(%ht, %nt32)
+    %hb = u32.mul<wrap>(%h, %nt32)
+    %t = u32.sub<wrap>(%ht, %hb)
+    %tb = u32.mul<wrap>(%t, %an32)
+    %hx = u32.mul<wrap>(%h, %d32)
+    %xb = u32.add<wrap>(%tb, %hx)
+    %rb = u32.mul<wrap>(%t, %porf)
+    %ri = u32.add<wrap>(%rb, %h)
+    %ri64 = cast<u64<wrap>>(%ri)
+    %xj = u32.add<wrap>(%xb, %j)
+    %xj64 = cast<u64<wrap>>(%xj)
+    %j64 = cast<u64<wrap>>(%j)
+    %nj0 = f32.mul<ieee754>(x[%xj64], r[%ri64])
+    %nj = f32.mul<ieee754>(%nj0, w[%j64])
+    yield %nj
+  }
+  return (%s1)
+}
+
 ; Lo mismo con las claves, que van a la caché en f16 y por posición: y[t, h, ·], con nkv cabezas.
 fn llm_bloque_k<RX, RR, RW, RC, RS, RY>(
   x: slice<RX, shr, f32<ieee754>>,
@@ -152,6 +194,49 @@ where disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY), disjoint(RC, RY), di
     %ro = f32.add<ieee754>(%a, %b)
     %v = select(%inr, %ro, %nj)
     %vh = cast<f16<ieee754>>(%v)
+    yield %vh
+  }
+  return (%s1)
+}
+
+; Lo mismo que `llm_bloque_k` cuando no hay RoPE (`paso == 0`): y[t, h, ·] en f16 sin leer el
+; compañero ni las tablas de coseno y seno.
+fn llm_bloque_k_sin_rope<RX, RR, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  r: slice<RR, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f16<ieee754>>,
+  d: u64<wrap>,
+  nkv: u64<wrap>,
+  ancho: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %nk32 = cast<u32<wrap>>(nkv)
+  %an32 = cast<u32<wrap>>(ancho)
+  %porf = u32.div<wrap>(%an32, %d32)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %th = u32.div<wrap>(%e32, %d32)
+    %hd = u32.mul<wrap>(%th, %d32)
+    %j = u32.sub<wrap>(%e32, %hd)
+    %t = u32.div<wrap>(%th, %nk32)
+    %hb = u32.mul<wrap>(%t, %nk32)
+    %h = u32.sub<wrap>(%th, %hb)
+    %tb = u32.mul<wrap>(%t, %an32)
+    %hx = u32.mul<wrap>(%h, %d32)
+    %xb = u32.add<wrap>(%tb, %hx)
+    %rb = u32.mul<wrap>(%t, %porf)
+    %ri = u32.add<wrap>(%rb, %h)
+    %ri64 = cast<u64<wrap>>(%ri)
+    %xj = u32.add<wrap>(%xb, %j)
+    %xj64 = cast<u64<wrap>>(%xj)
+    %j64 = cast<u64<wrap>>(%j)
+    %nj0 = f32.mul<ieee754>(x[%xj64], r[%ri64])
+    %nj = f32.mul<ieee754>(%nj0, w[%j64])
+    %vh = cast<f16<ieee754>>(%nj)
     yield %vh
   }
   return (%s1)
@@ -268,7 +353,7 @@ where disjoint(RS, RP), disjoint(RM, RP), len(s) == len(p)
     %hb = u64.mul<wrap>(%hh, nc)
     %mi = u64.add<wrap>(%hb, %ci)
     %d = f32.sub<ieee754>(s[%e], pm[%mi])
-    %ex = call llm_expf<>(%d)
+    %ex = call llm_exp_rapido<>(%d)
     %fuera = f32.le<ieee754>(s[%e], -100000000000000000000000000000000000000.0:f32<ieee754>)
     %v = select(%fuera, 0.0:f32<ieee754>, %ex)
     yield %v
@@ -328,6 +413,447 @@ where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY)
     %dd = cast<f32<ieee754>>(%den)
     %y = f32.div<ieee754>(%n, %dd)
     yield %y
+  }
+  return (%s1)
+}
+
+; `llm_bloque_combina` con la puerta de salida fundida: o[t, h, i] · sigmoid(r[t, pga + h·dh + i]).
+fn llm_bloque_combina_gate<RM, RL, RO, RG, RY>(
+  pm: slice<RM, shr, f32<ieee754>>,
+  pl: slice<RL, shr, f32<ieee754>>,
+  po: slice<RO, shr, f32<ieee754>>,
+  r: slice<RG, shr, f32<ieee754>>,
+  og: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nt: u64<wrap>,
+  dh: u64<wrap>,
+  nc: u64<wrap>,
+  ancho: u64<wrap>,
+  pga: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY), disjoint(RG, RY)
+{
+  %hs = u64.mul<wrap>(nh, nt)
+  %paso = u64.mul<wrap>(%hs, dh)
+  %s1 = par_for<RY>(out = (og, sy)) |%e| {
+    %th = u64.div<wrap>(%e, dh)
+    %i = u64.rem<wrap>(%e, dh)
+    %t = u64.div<wrap>(%th, nh)
+    %h = u64.rem<wrap>(%th, nh)
+    %hb = u64.mul<wrap>(%h, nt)
+    %hh = u64.add<wrap>(%hb, %t)
+    %mb = u64.mul<wrap>(%hh, nc)
+    %ob = u64.mul<wrap>(%hh, dh)
+    %oh = u64.add<wrap>(%ob, %i)
+    %mx = fold<max, f32<ieee754>>(0..nc, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+      %mi = u64.add<wrap>(%mb, %ci)
+      yield pm[%mi]
+    }
+    %den = fold<+, f32<reassoc(ulp=4)>>(0..nc, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
+      %mi = u64.add<wrap>(%mb, %ci)
+      %dm = f32.sub<ieee754>(pm[%mi], %mx)
+      %w = call llm_exp_rapido<>(%dm)
+      %wl = f32.mul<ieee754>(%w, pl[%mi])
+      %rv = cast<f32<reassoc(ulp=4)>>(%wl)
+      yield %rv
+    }
+    %num = fold<+, f32<reassoc(ulp=4)>>(0..nc, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
+      %mi = u64.add<wrap>(%mb, %ci)
+      %dm = f32.sub<ieee754>(pm[%mi], %mx)
+      %w = call llm_exp_rapido<>(%dm)
+      %oi0 = u64.mul<wrap>(%ci, %paso)
+      %oi = u64.add<wrap>(%oi0, %oh)
+      %wo = f32.mul<ieee754>(%w, po[%oi])
+      %rv = cast<f32<reassoc(ulp=4)>>(%wo)
+      yield %rv
+    }
+    %n = cast<f32<ieee754>>(%num)
+    %dd = cast<f32<ieee754>>(%den)
+    %y = f32.div<ieee754>(%n, %dd)
+    %gt = u64.mul<wrap>(%t, ancho)
+    %go = u64.add<wrap>(%gt, pga)
+    %gh = u64.mul<wrap>(%h, dh)
+    %gho = u64.add<wrap>(%go, %gh)
+    %gi = u64.add<wrap>(%gho, %i)
+    %ng = f32.sub<ieee754>(0.0:f32<ieee754>, r[%gi])
+    %ex = call llm_exp_rapido<>(%ng)
+    %gden = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
+    %out = f32.div<ieee754>(%y, %gden)
+    yield %out
+  }
+  return (%s1)
+}
+
+; Atención FlashAttention-2 fundida con la puerta de salida: referencia exacta RVSDG.
+; `q` es (nh·nt, dh), `k` y `v` son (l, nkv, dh), `r` es (nt, ancho) y `og` es (nt, nh, dh).
+; `hd` = nh·dh va explícito para el despacho por grupos en Metal 4 NAX (`nh·ceil(nt/32)`).
+fn llm_bloque_flash_gate<RQ, RK, RV, RG, RY>(
+  q: slice<RQ, shr, f32<ieee754>>,
+  k: slice<RK, shr, f16<ieee754>>,
+  v: slice<RV, shr, f16<ieee754>>,
+  r: slice<RG, shr, f32<ieee754>>,
+  og: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nkv: u64<wrap>,
+  dh: u64<wrap>,
+  hd: u64<wrap>,
+  l: u64<wrap>,
+  nt: u64<wrap>,
+  p0: u64<wrap>,
+  izq: u64<wrap>,
+  der: u64<wrap>,
+  ancho: u64<wrap>,
+  pga: u64<wrap>,
+  scale: f32<ieee754>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RQ, RY), disjoint(RK, RY), disjoint(RV, RY), disjoint(RG, RY)
+{
+  %grp = u64.div<wrap>(nh, nkv)
+  %s1 = par_for<RY>(out = (og, sy)) |%e| {
+    %t = u64.div<wrap>(%e, hd)
+    %rem = u64.rem<wrap>(%e, hd)
+    %h = u64.div<wrap>(%rem, dh)
+    %d = u64.rem<wrap>(%rem, dh)
+    %kv_h = u64.div<wrap>(%h, %grp)
+    %ht0 = u64.mul<wrap>(%h, nt)
+    %ht = u64.add<wrap>(%ht0, %t)
+    %qb = u64.mul<wrap>(%ht, dh)
+    %tp = u64.add<wrap>(%t, p0)
+    %td = u64.add<wrap>(%tp, der)
+
+    ; Pasada 1: máximo de las puntuaciones escaladas sobre las claves visibles.
+    %mx = fold<max, f32<ieee754>>(0..l, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%j| {
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%col| {
+        %qi = u64.add<wrap>(%qb, %col)
+        %ki = u64.add<wrap>(%kb, %col)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %sv = select(%vis, %sc, -100000000000000000000000000000000000000.0:f32<ieee754>)
+      yield %sv
+    }
+
+    ; Pasada 2a: denominador softmax con `llm_exp_rapido`.
+    %den = fold<+, f32<reassoc(ulp=4)>>(0..l, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%col| {
+        %qi = u64.add<wrap>(%qb, %col)
+        %ki = u64.add<wrap>(%kb, %col)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %dm = f32.sub<ieee754>(%sc, %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%vis, %ex, 0.0:f32<ieee754>)
+      %wr = cast<f32<reassoc(ulp=4)>>(%w)
+      yield %wr
+    }
+
+    ; Pasada 2b: numerador ponderado por los valores `v`.
+    %num = fold<+, f32<reassoc(ulp=4)>>(0..l, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%col| {
+        %qi = u64.add<wrap>(%qb, %col)
+        %ki = u64.add<wrap>(%kb, %col)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %dm = f32.sub<ieee754>(%sc, %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%vis, %ex, 0.0:f32<ieee754>)
+      %vi = u64.add<wrap>(%kb, %d)
+      %vf = cast<f32<ieee754>>(v[%vi])
+      %wv = f32.mul<ieee754>(%w, %vf)
+      %wr = cast<f32<reassoc(ulp=4)>>(%wv)
+      yield %wr
+    }
+
+    %nf = cast<f32<ieee754>>(%num)
+    %dd = cast<f32<ieee754>>(%den)
+    %hay = f32.gt(%dd, 0.0:f32<ieee754>)
+    %qout = f32.div<ieee754>(%nf, %dd)
+    %y = select(%hay, %qout, 0.0:f32<ieee754>)
+    %gt = u64.mul<wrap>(%t, ancho)
+    %go = u64.add<wrap>(%gt, pga)
+    %gh = u64.mul<wrap>(%h, dh)
+    %gho = u64.add<wrap>(%go, %gh)
+    %gi = u64.add<wrap>(%gho, %d)
+    %ng = f32.sub<ieee754>(0.0:f32<ieee754>, r[%gi])
+    %gex = call llm_exp_rapido<>(%ng)
+    %gden = f32.add<ieee754>(%gex, 1.0:f32<ieee754>)
+    %out = f32.div<ieee754>(%y, %gden)
+    yield %out
+  }
+  return (%s1)
+}
+
+; FlashDecoding dividido sobre bloques de 64 claves: referencia exacta RVSDG.
+; `q` es (nh·nt, dh), `k` y `v` son (l, nkv, dh) y `part` es (ns, nh, nt, 130):
+; columnas 0..127 guardan el numerador ponderado sin normalizar, 128 el máximo
+; en logaritmo natural (`-1e38` si el reparto no ve claves) y 129 la suma de pesos (`0.0`).
+; Precondiciones: `dh == 128` y `ns >= 1`.
+fn llm_bloque_flash_split<RQ, RK, RV, RP>(
+  q: slice<RQ, shr, f32<ieee754>>,
+  k: slice<RK, shr, f16<ieee754>>,
+  v: slice<RV, shr, f16<ieee754>>,
+  part: slice<RP, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nkv: u64<wrap>,
+  dh: u64<wrap>,
+  l: u64<wrap>,
+  nt: u64<wrap>,
+  p0: u64<wrap>,
+  izq: u64<wrap>,
+  der: u64<wrap>,
+  ns: u64<wrap>,
+  scale: f32<ieee754>,
+  sp: st<RP>
+) -> (sp': st<RP>)
+where disjoint(RQ, RP), disjoint(RK, RP), disjoint(RV, RP)
+{
+  %grp = u64.div<wrap>(nh, nkv)
+  %ht_total = u64.mul<wrap>(nh, nt)
+  %nblk0 = u64.add<wrap>(l, 63:u64<wrap>)
+  %nblk = u64.div<wrap>(%nblk0, 64:u64<wrap>)
+  %ns1 = u64.sub<wrap>(ns, 1:u64<wrap>)
+  %bps0 = u64.add<wrap>(%nblk, %ns1)
+  %b_per_s = u64.div<wrap>(%bps0, ns)
+  %s_keys = u64.mul<wrap>(%b_per_s, 64:u64<wrap>)
+  %s1 = par_for<RP>(out = (part, sp)) |%e| {
+    %slot = u64.div<wrap>(%e, 130:u64<wrap>)
+    %col = u64.rem<wrap>(%e, 130:u64<wrap>)
+    %s_idx = u64.div<wrap>(%slot, %ht_total)
+    %ht = u64.rem<wrap>(%slot, %ht_total)
+    %h = u64.div<wrap>(%ht, nt)
+    %t = u64.rem<wrap>(%ht, nt)
+    %kv_h = u64.div<wrap>(%h, %grp)
+    %qb = u64.mul<wrap>(%ht, dh)
+    %tp = u64.add<wrap>(%t, p0)
+    %td = u64.add<wrap>(%tp, der)
+
+    ; Rango de claves asignado a este reparto, alineado a bloques NAX de 64.
+    %j_lo0 = u64.mul<wrap>(%s_idx, %s_keys)
+    %j_lo = u64.min<wrap>(l, %j_lo0)
+    %s_next = u64.add<wrap>(%s_idx, 1:u64<wrap>)
+    %j_hi0 = u64.mul<wrap>(%s_next, %s_keys)
+    %j_hi = u64.min<wrap>(l, %j_hi0)
+    %hay_j = u64.gt(%j_hi, %j_lo)
+    %j_diff = u64.sub<wrap>(%j_hi, %j_lo)
+    %j_len = select(%hay_j, %j_diff, 0:u64<wrap>)
+    %col_ok = u64.lt(%col, 128:u64<wrap>)
+    %v_col = select(%col_ok, %col, 0:u64<wrap>)
+
+    ; Pasada 1: máximo de las puntuaciones escaladas sobre las claves visibles del reparto.
+    %mx = fold<max, f32<ieee754>>(0..%j_len, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%off| {
+      %j = u64.add<wrap>(%j_lo, %off)
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%dc| {
+        %qi = u64.add<wrap>(%qb, %dc)
+        %ki = u64.add<wrap>(%kb, %dc)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %sv = select(%vis, %sc, -100000000000000000000000000000000000000.0:f32<ieee754>)
+      yield %sv
+    }
+
+    ; Pasada 2a: denominador parcial softmax con `llm_exp_rapido`.
+    %den = fold<+, f32<reassoc(ulp=4)>>(0..%j_len, init = 0.0:f32<reassoc(ulp=4)>) |%off| {
+      %j = u64.add<wrap>(%j_lo, %off)
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%dc| {
+        %qi = u64.add<wrap>(%qb, %dc)
+        %ki = u64.add<wrap>(%kb, %dc)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %dm = f32.sub<ieee754>(%sc, %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%vis, %ex, 0.0:f32<ieee754>)
+      %wr = cast<f32<reassoc(ulp=4)>>(%w)
+      yield %wr
+    }
+
+    ; Pasada 2b: numerador parcial ponderado por los valores `v`.
+    %num = fold<+, f32<reassoc(ulp=4)>>(0..%j_len, init = 0.0:f32<reassoc(ulp=4)>) |%off| {
+      %j = u64.add<wrap>(%j_lo, %off)
+      %ji = u64.add<wrap>(%j, izq)
+      %tarde = u64.lt(%tp, %ji)
+      %pronto = u64.lt(%j, %td)
+      %vis = bool.and(%tarde, %pronto)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv_h)
+      %kb = u64.mul<wrap>(%jk, dh)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%dc| {
+        %qi = u64.add<wrap>(%qb, %dc)
+        %ki = u64.add<wrap>(%kb, %dc)
+        %qf = cast<f32<reassoc(ulp=4)>>(q[%qi])
+        %kf = cast<f32<reassoc(ulp=4)>>(k[%ki])
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, %kf)
+        yield %pr
+      }
+      %df = cast<f32<ieee754>>(%dot)
+      %sc = f32.mul<ieee754>(%df, scale)
+      %dm = f32.sub<ieee754>(%sc, %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%vis, %ex, 0.0:f32<ieee754>)
+      %vi = u64.add<wrap>(%kb, %v_col)
+      %vf = cast<f32<ieee754>>(v[%vi])
+      %wv = f32.mul<ieee754>(%w, %vf)
+      %wr = cast<f32<reassoc(ulp=4)>>(%wv)
+      yield %wr
+    }
+
+    %nf = cast<f32<ieee754>>(%num)
+    %dd = cast<f32<ieee754>>(%den)
+    %es_m = u64.eq(%col, 128:u64<wrap>)
+    %es_l = u64.eq(%col, 129:u64<wrap>)
+    %o_m = select(%es_m, %mx, %nf)
+    %out = select(%es_l, %dd, %o_m)
+    yield %out
+  }
+  return (%s1)
+}
+
+; Combina los `ns` repartos de `llm_bloque_flash_split` y aplica la puerta sigmoide
+; directamente en `og` (nt, nh, dh). `part` tiene forma (ns, nh, nt, 130).
+; Precondiciones: `dh == 128` y `ns >= 1`.
+fn llm_bloque_flash_merge_gate<RP, RG, RY>(
+  part: slice<RP, shr, f32<ieee754>>,
+  r: slice<RG, shr, f32<ieee754>>,
+  og: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nt: u64<wrap>,
+  dh: u64<wrap>,
+  ns: u64<wrap>,
+  ancho: u64<wrap>,
+  pga: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RP, RY), disjoint(RG, RY)
+{
+  %hd = u64.mul<wrap>(nh, dh)
+  %ht_total = u64.mul<wrap>(nh, nt)
+  %stride = u64.mul<wrap>(%ht_total, 130:u64<wrap>)
+  %s1 = par_for<RY>(out = (og, sy)) |%e| {
+    %t = u64.div<wrap>(%e, %hd)
+    %rem = u64.rem<wrap>(%e, %hd)
+    %h = u64.div<wrap>(%rem, dh)
+    %d = u64.rem<wrap>(%rem, dh)
+    %hb = u64.mul<wrap>(%h, nt)
+    %ht = u64.add<wrap>(%hb, %t)
+    %htb = u64.mul<wrap>(%ht, 130:u64<wrap>)
+
+    ; Pasada 1: máximo global entre los repartos no vacíos.
+    %mx = fold<max, f32<ieee754>>(0..ns, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%s| {
+      %sb = u64.mul<wrap>(%s, %stride)
+      %base = u64.add<wrap>(%sb, %htb)
+      %mi = u64.add<wrap>(%base, 128:u64<wrap>)
+      %li = u64.add<wrap>(%base, 129:u64<wrap>)
+      %pos = f32.gt(part[%li], 0.0:f32<ieee754>)
+      %mv = select(%pos, part[%mi], -100000000000000000000000000000000000000.0:f32<ieee754>)
+      yield %mv
+    }
+
+    ; Pasada 2a: denominador global.
+    %den = fold<+, f32<reassoc(ulp=4)>>(0..ns, init = 0.0:f32<reassoc(ulp=4)>) |%s| {
+      %sb = u64.mul<wrap>(%s, %stride)
+      %base = u64.add<wrap>(%sb, %htb)
+      %mi = u64.add<wrap>(%base, 128:u64<wrap>)
+      %li = u64.add<wrap>(%base, 129:u64<wrap>)
+      %pos = f32.gt(part[%li], 0.0:f32<ieee754>)
+      %dm = f32.sub<ieee754>(part[%mi], %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%pos, %ex, 0.0:f32<ieee754>)
+      %wl = f32.mul<ieee754>(%w, part[%li])
+      %rv = cast<f32<reassoc(ulp=4)>>(%wl)
+      yield %rv
+    }
+
+    ; Pasada 2b: numerador global.
+    %num = fold<+, f32<reassoc(ulp=4)>>(0..ns, init = 0.0:f32<reassoc(ulp=4)>) |%s| {
+      %sb = u64.mul<wrap>(%s, %stride)
+      %base = u64.add<wrap>(%sb, %htb)
+      %mi = u64.add<wrap>(%base, 128:u64<wrap>)
+      %li = u64.add<wrap>(%base, 129:u64<wrap>)
+      %oi = u64.add<wrap>(%base, %d)
+      %pos = f32.gt(part[%li], 0.0:f32<ieee754>)
+      %dm = f32.sub<ieee754>(part[%mi], %mx)
+      %ex = call llm_exp_rapido<>(%dm)
+      %w = select(%pos, %ex, 0.0:f32<ieee754>)
+      %wo = f32.mul<ieee754>(%w, part[%oi])
+      %rv = cast<f32<reassoc(ulp=4)>>(%wo)
+      yield %rv
+    }
+
+    %nf = cast<f32<ieee754>>(%num)
+    %dd = cast<f32<ieee754>>(%den)
+    %hay = f32.gt(%dd, 0.0:f32<ieee754>)
+    %qout = f32.div<ieee754>(%nf, %dd)
+    %y = select(%hay, %qout, 0.0:f32<ieee754>)
+    %gt = u64.mul<wrap>(%t, ancho)
+    %go = u64.add<wrap>(%gt, pga)
+    %gh = u64.mul<wrap>(%h, dh)
+    %gho = u64.add<wrap>(%go, %gh)
+    %gi = u64.add<wrap>(%gho, %d)
+    %ng = f32.sub<ieee754>(0.0:f32<ieee754>, r[%gi])
+    %gex = call llm_exp_rapido<>(%ng)
+    %gden = f32.add<ieee754>(%gex, 1.0:f32<ieee754>)
+    %out = f32.div<ieee754>(%y, %gden)
+    yield %out
   }
   return (%s1)
 }
@@ -394,6 +920,71 @@ where disjoint(RX, RY), disjoint(RB, RY), disjoint(RD, RY)
     %cg = u32.div<wrap>(%c, %g32)
     %tp = u32.mul<wrap>(%t, %pa32)
     %db = u32.add<wrap>(%tp, %cg)
+    %t1 = u32.add<wrap>(%t, 1:u32<wrap>)
+    %fin = u32.min<wrap>(%nu32, %t1)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..%fin, init = 0.0:f32<reassoc(ulp=4)>) |%o| {
+      %ob = u32.mul<wrap>(%o, %d32)
+      %bi = u32.add<wrap>(%ob, %c)
+      %bi64 = cast<u64<wrap>>(%bi)
+      %og = u32.mul<wrap>(%o, %ng)
+      %di = u32.add<wrap>(%db, %og)
+      %di64 = cast<u64<wrap>>(%di)
+      %xi = u32.sub<wrap>(%e32, %ob)
+      %xi64 = cast<u64<wrap>>(%xi)
+      %w = f32.add<ieee754>(base[%bi64], din[%di64])
+      %p = f32.mul<ieee754>(%w, x[%xi64])
+      %pr = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pr
+    }
+    %r = cast<f32<ieee754>>(%sum)
+    yield %r
+  }
+  return (%s1)
+}
+
+; La misma convolución para `n` conversaciones seguidas en un solo lanzamiento: cada una ocupa
+; `tr · d` elementos en `x` e `y`, y `tr · paso` en `din` empezando en `od`. Precondiciones sin
+; desbordamiento `u32`: `d`, `g`, `tr` > 0; `od <= paso`; `d`, `tr`, `nu`, `g`, `paso` en `u32`;
+; `tr · d · n <= u32::MAX` (y `len(x) == len(y) == n · tr · d`); `nu · d <= u32::MAX`; y si
+; `paso > 0`, `tr · paso · n <= len(din) <= u32::MAX`.
+fn llm_bloque_conv_n<RX, RB, RD, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  base: slice<RB, shr, f32<ieee754>>,
+  din: slice<RD, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  nu: u64<wrap>,
+  g: u64<wrap>,
+  paso: u64<wrap>,
+  tr: u64<wrap>,
+  od: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RB, RY), disjoint(RD, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %nu32 = cast<u32<wrap>>(nu)
+  %g32 = cast<u32<wrap>>(g)
+  %pa32 = cast<u32<wrap>>(paso)
+  %tr32 = cast<u32<wrap>>(tr)
+  %od32 = cast<u32<wrap>>(od)
+  %ng = u32.div<wrap>(%d32, %g32)
+  %cu = u32.mul<wrap>(%tr32, %d32)
+  %nt = u32.mul<wrap>(%tr32, %pa32)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %conv = u32.div<wrap>(%e32, %cu)
+    %cb = u32.mul<wrap>(%conv, %cu)
+    %loc = u32.sub<wrap>(%e32, %cb)
+    %t = u32.div<wrap>(%loc, %d32)
+    %td = u32.mul<wrap>(%t, %d32)
+    %c = u32.sub<wrap>(%loc, %td)
+    %cg = u32.div<wrap>(%c, %g32)
+    %cn = u32.mul<wrap>(%conv, %nt)
+    %co = u32.add<wrap>(%cn, %od32)
+    %tp = u32.mul<wrap>(%t, %pa32)
+    %db0 = u32.add<wrap>(%co, %tp)
+    %db = u32.add<wrap>(%db0, %cg)
     %t1 = u32.add<wrap>(%t, 1:u32<wrap>)
     %fin = u32.min<wrap>(%nu32, %t1)
     %sum = fold<+, f32<reassoc(ulp=4)>>(0..%fin, init = 0.0:f32<reassoc(ulp=4)>) |%o| {
