@@ -21,7 +21,9 @@
 //! - Si algún índice no se puede acotar, los límites no se cumplen o el tramo de la salida no
 //!   son filas enteras, corre el cuerpo de siempre, elemento a elemento, que atrapa igual.
 
+pub(crate) mod flash;
 pub(crate) mod matrices;
+pub(crate) mod norma;
 
 use super::*;
 use crate::layout::civic::{BandPartition as Reparto, TileCell as Celda, verify_write_coverage as cubre};
@@ -448,6 +450,18 @@ impl FnLowerer<'_> {
         name: &str,
         threads: &MetalThreads,
     ) -> Option<(String, MetalKernel, bool)> {
+        if !cuda()
+            && self.out.tesela.is_none()
+            && let Some(res) = self.flash_attn(nid, (out_name, out_ty), idx_var, body, types, name, threads)
+        {
+            return Some(res);
+        }
+        if !cuda()
+            && self.out.tesela.is_none()
+            && let Some(res) = self.rms_norm_fused(nid, (out_name, out_ty), idx_var, body, types, name, threads)
+        {
+            return Some(res);
+        }
         // En CUDA, lo de varias sumas reordena lo de antes de ellas: solo si con una no basta.
         if let Some(filas @ (Filas::Cadenas { .. } | Filas::Matrices { .. })) = self.out.tesela {
             return self.matrices(nid, (out_name, out_ty), idx_var, body, types, name, threads, filas);
@@ -541,7 +555,30 @@ impl FnLowerer<'_> {
         // 3. El kernel.
         let mut bufs = vec![MetalBuffer::Slice { name: out_name.to_string(), write: true }, MetalBuffer::Count];
         let fname = self.func.name.clone();
+        let mut split_siempre = !cuda();
+        if split_siempre && !k.traps {
+            let (_, probe_xb) = k.extra_params(bufs.len()).ok()?;
+            // Si añadir `MetalBuffer::Trap` superaría el tope de 30 búferes de `devices.rs`,
+            // mantenemos el respaldo en línea para no forzar caída silenciosa a CPU.
+            if bufs.len() + probe_xb.len() >= 30 {
+                split_siempre = false;
+            }
+        }
+        if split_siempre {
+            // Reservamos siempre el búfer `trap` para avisar con `OSIR_TRAP_SIEMPRE` al runtime.
+            k.traps = true;
+        }
         let (sub_decl, sub_flag) = k.subn_wrap("\t");
+        // En `osir_loop` sin `{siempre}`, omitir `osir_zv`/`osir_z` si `{versiones}` no lo usa (`-Wall -Werror`).
+        let fast_sub_decl = if split_siempre && !versiones.contains("osir_z") {
+            sub_decl
+                .lines()
+                .filter(|l| !l.contains("osir_zv") && !l.contains("osir_z"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        } else {
+            sub_decl.clone()
+        };
         let &(r, tm) = varias.last()?;
         // El bucle de `osir_k` lo cubre todo con cualquier número de grupos; uno por tesela es lo justo.
         let tile = match sola {
@@ -549,6 +586,7 @@ impl FnLowerer<'_> {
             _ => formas.iter().map(|f| f.0).min()?,
         };
         let igual = varias.iter().all(|f| f.0 == r);
+        let mut metal_extra = String::new();
         let (cabecera, hilo) = if cuda() {
             let mut params: Vec<CudaParam> = vec![(tout.clone(), "out_buf".into(), false), ("uint".into(), "n".into(), true)];
             let (xp, xb) = k.extra_params_cuda().ok()?;
@@ -559,10 +597,21 @@ impl FnLowerer<'_> {
         } else {
             let (extra, xb) = k.extra_params(bufs.len()).ok()?;
             bufs.extend(xb);
+            metal_extra.clone_from(&extra);
+            let lee_metal = if versiones.contains("osir_lee4(")
+                || versiones.contains("osir_lee8(")
+                || siempre.contains("osir_lee4(")
+                || siempre.contains("osir_lee8(")
+            {
+                LEE_METAL
+            } else {
+                ""
+            };
             let texto = format!(
                 "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
                  template <class T> static inline T osir_shfl_xor(T v, uint o) {{ return simd_shuffle_xor(v, ushort(o)); }}\n\
                  #endif\n\
+                 {lee_metal}\
                  kernel void {name}(\n\
                  \tdevice {tout}* out_buf [[buffer(0)]],\n\
                  \tconstant uint& n [[buffer(1)]],\n\
@@ -586,8 +635,9 @@ impl FnLowerer<'_> {
             .map(|(_, (r, t))| format!("{r} por hasta {t}"))
             .collect();
         let hasta = if sola == Some(false) { vec!["ninguna".to_string()] } else { hasta };
+        let marca_siempre = if split_siempre { "\t// osir-siempre\n" } else { "" };
         let marca = format!(
-            "\t// osir-lanes 32: un warp por tesela\n\t// osir-tile {tile}{datos}: {una} filas de pesos con una de entrada, o {}{}",
+            "{marca_siempre}\t// osir-lanes 32: un warp por tesela\n\t// osir-tile {tile}{datos}: {una} filas de pesos con una de entrada, o {}{}",
             hasta.join(", "),
             partes.map_or(String::new(), |p| format!("; hilos por salida: {}", p.s))
         );
@@ -675,60 +725,131 @@ impl FnLowerer<'_> {
         let mia = mia.replace("OSIR_S", &partes.map_or(1, |p| p.s).to_string());
         let antes = if partes.is_none() { antes } else { antes.replace(": (ulong)n;", ": ((ulong)n + 31ul) / 32ul;") };
         let mut text = String::new();
-        let _ = writeln!(
-            text,
-            "// Generic {gpu} kernel lowered from RVSDG `par_for` in `{fname}`, por teselas\n\
-             // Buffers: {desc}\n\
-             {cabecera}{marca}\n\
-             \tconst uint osir_lane = {hilo} % 32u;\n\
-             \tconst ulong osir_warp = (ulong)({hilo} / 32u);\n\
-             \tconst ulong osir_nw = {nw};\n\
-             \tif (osir_warp >= osir_nw) return;\n\
-             {sub_decl}\
-             \tconst ulong osir_lo = {base};\n\
-             \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
-             \tconst ulong osir_n = (ulong)({n});\n\
-             {decl_g}\
-             \tbool osir_ok = osir_n != 0ul{ok_g}{caben};\n\
-             \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
-             \tconst ulong osir_ta = osir_ok ? {ta} : 0ul;\n\
-             \tconst ulong osir_tb = osir_ok ? {tb} : 0ul;\n\
-             \tconst bool osir_una = osir_ta == osir_tb;\n\
-             \tosir_ok = osir_ok && {enteras};\n\
-             \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
-             \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
-             {decl_paso}\
-             {antes}\
-             \tfor (ulong osir_k = osir_warp; osir_k < osir_total; osir_k += osir_nw) {{\n\
-             {cada}{mia}\
-             \t\tbool osir_hecho = false;\n\
-             \t\tif (osir_ok) {{\n\
-             \t\tconst ulong osir_filas = {filas};\n\
-             {versiones}\n\
-             \t\t}}\n\
-             {salta}\
-             \t\tfor (ulong osir_i = 0ul; !osir_hecho && osir_i < (osir_ok ? {suyas} * {paso} : 1ul); ++osir_i) {{\n\
-             \t\tconst ulong osir_o = osir_o0 + osir_i % {suyas}, osir_t = osir_t0 + osir_i / {suyas};\n\
-             \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
-             \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : {uno_a_uno};\n\
-             \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
-             \t\t(void)idx;\n\
-             \t\t{{\n{siempre}\n\t\t}}\n\
-             \t\t}}\n\
-             \t}}\n\
-             {sub_flag}\
-             }}\n",
-            gpu = if cuda() { "CUDA" } else { "Metal" },
-            desc = describe(&bufs),
-            ta = if sola.is_some() { "(ulong)((uint)osir_lo / (uint)osir_n)" } else { "osir_lo / osir_n" },
-            tb = if sola.is_some() { "(ulong)((uint)(osir_hi - 1ul) / (uint)osir_n)" } else { "(osir_hi - 1ul) / osir_n" },
-            enteras = match sola {
-                Some(false) => "osir_una",
-                Some(true) if tm == 2 => "(osir_una || (osir_tb == osir_ta + 1ul && osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
-                Some(true) => "(osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
-                None => "(osir_una || (osir_lo % osir_n == 0ul && osir_hi % osir_n == 0ul))",
-            },
-        );
+        let enteras = match sola {
+            Some(false) => "osir_una",
+            Some(true) if tm == 2 => "(osir_una || (osir_tb == osir_ta + 1ul && osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
+            Some(true) => "(osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
+            None => "(osir_una || (osir_lo % osir_n == 0ul && osir_hi % osir_n == 0ul))",
+        };
+        let ta = if sola.is_some() { "(ulong)((uint)osir_lo / (uint)osir_n)" } else { "osir_lo / osir_n" };
+        let tb = if sola.is_some() { "(ulong)((uint)(osir_hi - 1ul) / (uint)osir_n)" } else { "(osir_hi - 1ul) / osir_n" };
+        let desc = describe(&bufs);
+        if split_siempre {
+            let siempre_name = format!("{name}_siempre");
+            let total_siempre = if partes.is_none() { "(ulong)n" } else { "((ulong)n + 31ul) / 32ul" };
+            let salta_siempre = if partes.is_none() {
+                ""
+            } else {
+                "\t\tif (osir_k * 32ul + osir_lane >= (ulong)n) continue;\n"
+            };
+            let _ = writeln!(
+                text,
+                "// Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`, por teselas\n\
+                 // Buffers: {desc}\n\
+                 {cabecera}{marca}\n\
+                 \tconst uint osir_lane = {hilo} % 32u;\n\
+                 \tconst ulong osir_warp = (ulong)({hilo} / 32u);\n\
+                 \tconst ulong osir_nw = {nw};\n\
+                 \tif (osir_warp >= osir_nw) return;\n\
+                 {fast_sub_decl}\
+                 \tconst ulong osir_lo = {base};\n\
+                 \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+                 \tconst ulong osir_n = (ulong)({n});\n\
+                 {decl_g}\
+                 \tbool osir_ok = osir_n != 0ul{ok_g}{caben};\n\
+                 \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+                 \tconst ulong osir_ta = osir_ok ? {ta} : 0ul;\n\
+                 \tconst ulong osir_tb = osir_ok ? {tb} : 0ul;\n\
+                 \tconst bool osir_una = osir_ta == osir_tb;\n\
+                 \tosir_ok = osir_ok && {enteras};\n\
+                 \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+                 \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+                 \tif (!osir_ok) {{\n\
+                 \t\tif (osir_warp == 0ul && osir_lane == 0u) atomic_fetch_or_explicit(trap, 0x40000000u, memory_order_relaxed);\n\
+                 \t\treturn;\n\
+                 \t}}\n\
+                 {decl_paso}\
+                 {antes}\
+                 \tfor (ulong osir_k = osir_warp; osir_k < osir_total; osir_k += osir_nw) {{\n\
+                 {cada}{mia}\
+                 \t\tbool osir_hecho = false;\n\
+                 \t\tconst ulong osir_filas = {filas};\n\
+                 {versiones}\n\
+                 \t\tif (simd_any(!osir_hecho)) {{\n\
+                 \t\t\tif (osir_lane == 0u) atomic_fetch_or_explicit(trap, 0x40000000u, memory_order_relaxed);\n\
+                 \t\t\treturn;\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 {sub_flag}\
+                 }}\n\
+                 kernel void {siempre_name}(\n\
+                 \tdevice {tout}* out_buf [[buffer(0)]],\n\
+                 \tconstant uint& n [[buffer(1)]],\n\
+                 {metal_extra}\tuint osir_tid [[thread_position_in_grid]]) {{\n\
+                 \tconst uint osir_lane = osir_tid % 32u;\n\
+                 \tconst ulong osir_warp = (ulong)(osir_tid / 32u);\n\
+                 \tconst ulong osir_nw = {nw};\n\
+                 \tif (osir_warp >= osir_nw) return;\n\
+                 {sub_decl}\
+                 \tconst ulong osir_lo = {base};\n\
+                 \tconst ulong osir_total = {total_siempre};\n\
+                 \tfor (ulong osir_k = osir_warp; osir_k < osir_total; osir_k += osir_nw) {{\n\
+                 {salta_siempre}\
+                 \t\tconst uint gid = {uno_a_uno};\n\
+                 \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+                 \t\t(void)idx;\n\
+                 \t\t{{\n{siempre}\n\t\t}}\n\
+                 \t}}\n\
+                 {sub_flag}\
+                 }}\n"
+            );
+        } else {
+            let gpu = if cuda() { "CUDA" } else { "Metal" };
+            let _ = writeln!(
+                text,
+                "// Generic {gpu} kernel lowered from RVSDG `par_for` in `{fname}`, por teselas\n\
+                 // Buffers: {desc}\n\
+                 {cabecera}{marca}\n\
+                 \tconst uint osir_lane = {hilo} % 32u;\n\
+                 \tconst ulong osir_warp = (ulong)({hilo} / 32u);\n\
+                 \tconst ulong osir_nw = {nw};\n\
+                 \tif (osir_warp >= osir_nw) return;\n\
+                 {sub_decl}\
+                 \tconst ulong osir_lo = {base};\n\
+                 \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+                 \tconst ulong osir_n = (ulong)({n});\n\
+                 {decl_g}\
+                 \tbool osir_ok = osir_n != 0ul{ok_g}{caben};\n\
+                 \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+                 \tconst ulong osir_ta = osir_ok ? {ta} : 0ul;\n\
+                 \tconst ulong osir_tb = osir_ok ? {tb} : 0ul;\n\
+                 \tconst bool osir_una = osir_ta == osir_tb;\n\
+                 \tosir_ok = osir_ok && {enteras};\n\
+                 \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+                 \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+                 {decl_paso}\
+                 {antes}\
+                 \tfor (ulong osir_k = osir_warp; osir_k < osir_total; osir_k += osir_nw) {{\n\
+                 {cada}{mia}\
+                 \t\tbool osir_hecho = false;\n\
+                 \t\tif (osir_ok) {{\n\
+                 \t\tconst ulong osir_filas = {filas};\n\
+                 {versiones}\n\
+                 \t\t}}\n\
+                 {salta}\
+                 \t\tfor (ulong osir_i = 0ul; !osir_hecho && osir_i < (osir_ok ? {suyas} * {paso} : 1ul); ++osir_i) {{\n\
+                 \t\tconst ulong osir_o = osir_o0 + osir_i % {suyas}, osir_t = osir_t0 + osir_i / {suyas};\n\
+                 \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
+                 \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : {uno_a_uno};\n\
+                 \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+                 \t\t(void)idx;\n\
+                 \t\t{{\n{siempre}\n\t\t}}\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 {sub_flag}\
+                 }}\n"
+            );
+        }
         let kernel = MetalKernel {
             function: fname,
             name: name.to_string(),
@@ -914,7 +1035,7 @@ impl KernelBuilder<'_> {
             if self.sin_cota || spec.accesos == 0 {
                 return None;
             }
-            let de_4 = if cuda() { lecturas_de_4(&bucle, &spec) } else { None };
+            let de_4 = lecturas_de_4(&bucle, &spec);
             for g in std::iter::once(format!("((ulong)({ev})) > ((ulong)({sv}))")).chain(spec.guardas) {
                 if !guardas.contains(&g) {
                     guardas.push(g);
@@ -1011,6 +1132,13 @@ impl KernelBuilder<'_> {
             }
             // Lo que se calcula dentro del bucle no vale fuera.
             let vistos = self.vistos.clone();
+            let (antes_bucle, desde_resto_prev, lecturas_prev) = {
+                let sp = self.spec.as_mut()?;
+                let desde_resto_prev = sp.desde_resto;
+                sp.desde_resto = self.next;
+                let lecturas_prev = std::mem::take(&mut sp.lecturas);
+                (std::mem::take(&mut self.lines), desde_resto_prev, lecturas_prev)
+            };
             let (c, d) = (self.fresh(), self.fresh());
             let (ct, n) = self.contador(&ev);
             self.push(format!("for ({ct} {c} = ({ct})({sv}) + osir_lane; {c} < ({ct})({ev}); {c} += 32{n}) {{"));
@@ -1031,7 +1159,23 @@ impl KernelBuilder<'_> {
             }
             self.depth -= 1;
             self.push("}");
+            let bucle = std::mem::replace(&mut self.lines, antes_bucle);
+            let de_4 = lecturas_de_4(&bucle, self.spec.as_ref()?);
+            if let Some(sp) = self.spec.as_mut() {
+                sp.desde_resto = desde_resto_prev;
+                sp.lecturas = lecturas_prev;
+            }
             self.vistos = vistos;
+            match de_4 {
+                Some((lineas, alineado)) => {
+                    self.push(format!("if ({alineado}) {{"));
+                    self.lines.extend(lineas.into_iter().map(|l| format!("\t{l}")));
+                    self.push("} else {");
+                    self.lines.extend(bucle.into_iter().map(|l| format!("\t{l}")));
+                    self.push("}");
+                }
+                None => self.lines.extend(bucle),
+            }
             let o = self.fresh();
             self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
             self.depth += 1;
@@ -1187,7 +1331,7 @@ impl KernelBuilder<'_> {
             if self.sin_cota || spec.accesos == 0 {
                 return None;
             }
-            bucles.push((if cuda() { lecturas_de_4(&bucle, &spec) } else { None }, bucle));
+            bucles.push((lecturas_de_4(&bucle, &spec), bucle));
             for g in spec.guardas {
                 if !guardas.contains(&g) {
                     guardas.push(g);
@@ -1653,7 +1797,7 @@ impl FnLowerer<'_> {
              \tosir_ok = osir_ok && (osir_una || (osir_ini == osir_ta * osir_n && osir_fin == (osir_tb + 1ul) * osir_n));\n\
              \tconst ulong osir_oa = osir_una ? osir_ini - osir_ta * osir_n : 0ul;\n\
              \tconst ulong osir_ob = osir_una ? osir_fin - osir_ta * osir_n : osir_n;\n\
-             \tosir_ok = osir_ok && (osir_ob - osir_oa >= 128ul);\n\
+             \tosir_ok = osir_ok && (osir_ob - osir_oa >= {SIN_BUCLES_HILOS}ul);\n\
              \tif (osir_ok) {{\n\
              \t\tconst ulong osir_no = (osir_ob - osir_oa + {mas_h}ul) / {SIN_BUCLES_HILOS}ul;\n\
              \t\tconst ulong osir_nt = (osir_tb - osir_ta + {SIN_BUCLES_FILAS}ul) / {SIN_BUCLES_FILAS}ul;\n\
@@ -1703,5 +1847,300 @@ impl FnLowerer<'_> {
             tile: 0,
         };
         Some((text, kernel, k.subn, usa_bloques))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l10_tesela_de_metal_emite_osir_lee4_y_lee8() {
+        let sp = Span::default();
+        let var = |s: &str| Expr::Var(s.to_string());
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let f16_ieee = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Ieee754 };
+        let u64_t = TypeExpr::u64_wrap();
+        let sem_re = OpSem::Float(FloatSem::Reassoc { ulp: 4 });
+        let sem_u64 = OpSem::Int(IntSem::Wrap);
+        let mk_sl = |reg: &str, cap, elem: TypeExpr| TypeExpr::Slice {
+            region: reg.into(),
+            cap,
+            elem: Box::new(elem),
+        };
+        let mut m = Module::new("prueba_l10_tesela".to_string(), 1);
+        let mut fnodes = Vec::new();
+        let j8 = m.alloc_node(Node {
+            bindings: vec!["j8".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.shl".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("j"), Expr::Lit(Literal::UInt(3), Some(u64_t.clone()))],
+            },
+            span: sp,
+        });
+        fnodes.push(j8);
+        let xj = m.alloc_node(Node {
+            bindings: vec!["xj".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.add".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("xb"), var("j8")],
+            },
+            span: sp,
+        });
+        fnodes.push(xj);
+        let wj = m.alloc_node(Node {
+            bindings: vec!["wj".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.add".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("wb"), var("j8")],
+            },
+            span: sp,
+        });
+        fnodes.push(wj);
+        let mut acc = String::new();
+        for c in 0u64..8 {
+            let xidx = if c == 0 {
+                "xj".to_string()
+            } else {
+                let n = format!("xi{c}");
+                let nid = m.alloc_node(Node {
+                    bindings: vec![n.clone()],
+                    kind: NodeKind::PrimOp {
+                        name: "u64.add".into(),
+                        sem: Some(sem_u64.clone()),
+                        args: vec![var("xj"), Expr::Lit(Literal::UInt(c), Some(u64_t.clone()))],
+                    },
+                    span: sp,
+                });
+                fnodes.push(nid);
+                n
+            };
+            let widx = if c == 0 {
+                "wj".to_string()
+            } else {
+                let n = format!("wi{c}");
+                let nid = m.alloc_node(Node {
+                    bindings: vec![n.clone()],
+                    kind: NodeKind::PrimOp {
+                        name: "u64.add".into(),
+                        sem: Some(sem_u64.clone()),
+                        args: vec![var("wj"), Expr::Lit(Literal::UInt(c), Some(u64_t.clone()))],
+                    },
+                    span: sp,
+                });
+                fnodes.push(nid);
+                n
+            };
+            let xv = format!("xv{c}");
+            let xnid = m.alloc_node(Node {
+                bindings: vec![xv.clone()],
+                kind: NodeKind::Cast {
+                    target_ty: f32_re.clone(),
+                    value: Expr::Index(Box::new(var("x")), Box::new(var(&xidx))),
+                },
+                span: sp,
+            });
+            fnodes.push(xnid);
+            let wh = format!("wh{c}");
+            let whid = m.alloc_node(Node {
+                bindings: vec![wh.clone()],
+                kind: NodeKind::Cast {
+                    target_ty: f16_ieee.clone(),
+                    value: Expr::Index(Box::new(var("w")), Box::new(var(&widx))),
+                },
+                span: sp,
+            });
+            fnodes.push(whid);
+            let wf = format!("wf{c}");
+            let wfid = m.alloc_node(Node {
+                bindings: vec![wf.clone()],
+                kind: NodeKind::Cast { target_ty: f32_re.clone(), value: var(&wh) },
+                span: sp,
+            });
+            fnodes.push(wfid);
+            let p = format!("p{c}");
+            let pid = m.alloc_node(Node {
+                bindings: vec![p.clone()],
+                kind: NodeKind::PrimOp {
+                    name: "f32.mul".into(),
+                    sem: Some(sem_re.clone()),
+                    args: vec![var(&xv), var(&wf)],
+                },
+                span: sp,
+            });
+            fnodes.push(pid);
+            if c == 0 {
+                acc = p;
+            } else {
+                let s = format!("s{c}");
+                let sid = m.alloc_node(Node {
+                    bindings: vec![s.clone()],
+                    kind: NodeKind::PrimOp {
+                        name: "f32.add".into(),
+                        sem: Some(sem_re.clone()),
+                        args: vec![var(&acc), var(&p)],
+                    },
+                    span: sp,
+                });
+                fnodes.push(sid);
+                acc = s;
+            }
+        }
+        let s_idx = m.alloc_node(Node {
+            bindings: vec!["s_idx".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.add".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("o"), var("j")],
+            },
+            span: sp,
+        });
+        fnodes.push(s_idx);
+        let sv_s = m.alloc_node(Node {
+            bindings: vec!["sv_s".into()],
+            kind: NodeKind::Cast {
+                target_ty: f32_re.clone(),
+                value: Expr::Index(Box::new(var("s_sl")), Box::new(var("s_idx"))),
+            },
+            span: sp,
+        });
+        fnodes.push(sv_s);
+        let total = m.alloc_node(Node {
+            bindings: vec!["total_j".into()],
+            kind: NodeKind::PrimOp {
+                name: "f32.add".into(),
+                sem: Some(sem_re),
+                args: vec![var(&acc), var("sv_s")],
+            },
+            span: sp,
+        });
+        fnodes.push(total);
+        let fold_body = m.alloc_region(Region {
+            nodes: fnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("total_j"))]),
+            term_at: WrittenAt::default(),
+        });
+        let tn = m.alloc_node(Node {
+            bindings: vec!["t".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.div".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("e"), var("on")],
+            },
+            span: sp,
+        });
+        let on = m.alloc_node(Node {
+            bindings: vec!["o".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.rem".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("e"), var("on")],
+            },
+            span: sp,
+        });
+        let xb = m.alloc_node(Node {
+            bindings: vec!["xb".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.mul".into(),
+                sem: Some(sem_u64.clone()),
+                args: vec![var("t"), var("k")],
+            },
+            span: sp,
+        });
+        let wb = m.alloc_node(Node {
+            bindings: vec!["wb".into()],
+            kind: NodeKind::PrimOp {
+                name: "u64.mul".into(),
+                sem: Some(sem_u64),
+                args: vec![var("o"), var("k")],
+            },
+            span: sp,
+        });
+        let fold = m.alloc_node(Node {
+            bindings: vec!["ss".into()],
+            kind: NodeKind::Fold {
+                op: ReduceOp::Add,
+                acc_ty: f32_re.clone(),
+                start: Expr::Lit(Literal::UInt(0), Some(u64_t.clone())),
+                end: var("nb"),
+                init: Expr::Lit(Literal::Float(0.0), Some(f32_re)),
+                idx_var: "j".into(),
+                body: fold_body,
+                lend: Vec::new(),
+            },
+            span: sp,
+        });
+        let out_c = m.alloc_node(Node {
+            bindings: vec!["out_v".into()],
+            kind: NodeKind::Cast { target_ty: f32_ieee.clone(), value: var("ss") },
+            span: sp,
+        });
+        let par_body = m.alloc_region(Region {
+            nodes: vec![tn, on, xb, wb, fold, out_c],
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("out_v"))]),
+            term_at: WrittenAt::default(),
+        });
+        let fn_body = m.alloc_region(Region {
+            nodes: Vec::new(),
+            hints: Vec::new(),
+            term: Terminator::Return(vec![var("sr")]),
+            term_at: WrittenAt::default(),
+        });
+        let params = vec![
+            ("x".into(), mk_sl("RX", CapMode::Shr, f32_ieee.clone())),
+            ("w".into(), mk_sl("RW", CapMode::Shr, f16_ieee)),
+            ("s_sl".into(), mk_sl("RS", CapMode::Shr, f32_ieee.clone())),
+            ("r".into(), mk_sl("RR", CapMode::Mut, f32_ieee)),
+            ("on".into(), u64_t.clone()),
+            ("k".into(), u64_t.clone()),
+            ("nb".into(), u64_t),
+            ("sr".into(), TypeExpr::StateToken("RR".into())),
+        ];
+        let types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+        m.functions.push(FnDecl {
+            name: "tesela_vec4_vec8".into(),
+            region_params: vec!["RX".into(), "RW".into(), "RS".into(), "RR".into()],
+            params,
+            returns: vec![(None, TypeExpr::StateToken("RR".into()))],
+            where_clauses: Vec::new(),
+            body: fn_body,
+            span: sp,
+        });
+        let out = ranged_loop(
+            &m,
+            &m.functions[0],
+            LoopKind::For,
+            None,
+            &var("r"),
+            "e",
+            par_body,
+            &types,
+            Hilos::Tesela(Filas::Una),
+        )
+        .expect("debe bajar tesela_de_metal con lecturas vectorizadas");
+        assert!(out.src.contains("OSIR_LEE_METAL"), "{}", out.src);
+        assert!(out.src.contains("osir_lee4("), "{}", out.src);
+        assert!(out.src.contains("osir_lee8("), "{}", out.src);
+        assert!(out.src.contains("if ((((ulong)(const device void*)("), "{}", out.src);
+        assert!(out.src.contains("osir_hbits("), "{}", out.src);
+        assert!(out.src.contains("osir_mag("), "{}", out.src);
+        assert!(out.src.contains("simd_sum("), "{}", out.src);
+        assert!(out.src.contains("// osir-siempre"), "{}", out.src);
+        assert!(out.src.contains("kernel void osir_loop_siempre("), "{}", out.src);
+        let (fast, fallback) = out.src.split_once("kernel void osir_loop_siempre(").expect("separación de respaldo");
+        assert!(!fast.contains("for (ulong osir_i = 0ul; !osir_hecho"), "osir_loop no debe incluir bucle de respaldo en línea");
+        let decl_z = fast.contains("const uint osir_z =");
+        let usa_z = fast.lines().any(|l| !l.contains("const uint osir_z =") && l.contains("osir_z"));
+        assert_eq!(decl_z, usa_z, "osir_z solo debe declararse si osir_loop lo usa");
+        assert!(fallback.contains("const uint gid = (uint)osir_k;"), "osir_loop_siempre debe ejecutar respaldo elemento a elemento");
+        assert!(out.src.contains("0x40000000u"), "{}", out.src);
+        assert!(out.buffers.contains(&MetalBuffer::Trap), "debe incluir buffer trap");
+        assert!(!out.src.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "no se admiten caracteres cirílicos");
     }
 }

@@ -69,7 +69,8 @@ fn gl_trozos(n: u64<wrap>, c: u64<wrap>) -> (nc: u64<wrap>)
 ;   64: la atención, por pasadas (`gl_pasadas`).
 ; Y otros que no cambian ningún bit, y van con el 16:
 ;   128: los pesos de `gl_panel` están en paneles (`llm_q4_paneles`). No se pide.
-;   256: las cuentas de entre los productos, unidas a ellos (`gl_unidas`), en las pasadas de 128 filas o más (`gl_tensor`).
+;   256: con el 16, las cuentas de entre los productos, unidas a ellos (`gl_unidas`), en las pasadas de 128 filas o más (`gl_tensor`);
+;        sin el 16, FlashAttention/FlashDecoding en Metal 4 NAX (`llm_bloque_flash_gate` / `llm_bloque_flash_split`).
 fn gl_sitio<C, P>(que: u64<wrap>, cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, mut, u64<wrap>>, sp: st<P>) -> (sp': st<P>)
 where disjoint(C, P)
 {
@@ -195,36 +196,50 @@ where disjoint(C, P)
   return (%s22)
 }
 
-; RMSNorm de cada `d` elementos de `x` con los pesos que empiezan en `w` de `pv`; `r1` guarda la
-; inversa de la norma de cada fila.
+; RMSNorm de cada `d` elementos de `x` con los pesos que empiezan en `w` de `pv`; fundida en una
+; sola pasada (`r1` no se escribe y `sr` se devuelve sin cambios).
 fn gl_norma<RX, RR, RV, RY>(x: slice<RX, shr, f32<ieee754>>, r1: slice<RR, mut, f32<ieee754>>, pv: slice<RV, shr, f32<ieee754>>, w: u64<wrap>, y: slice<RY, mut, f32<ieee754>>, d: u64<wrap>, eps: f32<ieee754>, sr: st<RR>, sy: st<RY>) -> (sr': st<RR>, sy': st<RY>)
 where disjoint(RX, RR, RY), disjoint(RV, RY)
 {
-  %n = slice.len(x)
-  %t = u64.div<wrap>(%n, d)
-  %df = cast<f32<ieee754>>(d)
-  %r = slice.sub(r1, 0:u64<wrap>, %t)
   %ww = slice.sub(pv, w, d)
-  %r2 = call q35_row_inv<RX, RR>(x, %r, d, d, %df, eps, sr)
-  (%y2, %r3) = call llm_rms_scale_filas<RX, RR, RV, RY>(x, %r, %ww, y, d, sy) lend(%r2)
-  return (%r3, %y2)
+  %y2 = call llm_rms_norm_fused<RX, RV, RY>(x, %ww, y, d, eps, sy)
+  return (sr, %y2)
 }
 
-; y = a + la norma de x: lo que añade cada mitad de una capa. Sin guardar la norma, que nadie más lee.
+; y = a + la norma de x: lo que añade cada mitad de una capa. Fundida en una sola pasada (`r1` no se
+; escribe y `sr` se devuelve sin cambios).
 fn gl_norma_suma<RA, RX, RR, RV, RY>(a: slice<RA, shr, f32<ieee754>>, x: slice<RX, shr, f32<ieee754>>, r1: slice<RR, mut, f32<ieee754>>, pv: slice<RV, shr, f32<ieee754>>, w: u64<wrap>, y: slice<RY, mut, f32<ieee754>>, d: u64<wrap>, eps: f32<ieee754>, sr: st<RR>, sy: st<RY>) -> (sr': st<RR>, sy': st<RY>)
 where disjoint(RA, RY), disjoint(RX, RR, RY), disjoint(RV, RY)
 {
-  %n = slice.len(x)
-  %t = u64.div<wrap>(%n, d)
-  %df = cast<f32<ieee754>>(d)
-  %r = slice.sub(r1, 0:u64<wrap>, %t)
   %ww = slice.sub(pv, w, d)
-  %r2 = call q35_row_inv<RX, RR>(x, %r, d, d, %df, eps, sr)
-  (%y2, %r3) = call llm_rms_suma_filas<RA, RX, RR, RV, RY>(a, x, %r, %ww, y, d, sy) lend(%r2)
-  return (%r3, %y2)
+  %y2 = call llm_rms_suma_fused<RA, RX, RV, RY>(a, x, %ww, y, d, eps, sy)
+  return (sr, %y2)
+}
+
+; Igual que `gl_norma_suma`, pero además copia el estado resultante `y` a `tap` en el mismo núcleo
+; fundido de una sola pasada (evita `q35_copy` en las capas que mira el borrador DFlash).
+fn gl_norma_suma_tap<RA, RX, RR, RV, RY, RT>(a: slice<RA, shr, f32<ieee754>>, x: slice<RX, shr, f32<ieee754>>, r1: slice<RR, mut, f32<ieee754>>, pv: slice<RV, shr, f32<ieee754>>, w: u64<wrap>, y: slice<RY, mut, f32<ieee754>>, tap: slice<RT, mut, f32<ieee754>>, d: u64<wrap>, eps: f32<ieee754>, sr: st<RR>, sy: st<RY>, st_tap: st<RT>) -> (sr': st<RR>, sy': st<RY>, st_tap': st<RT>)
+where disjoint(RA, RY, RT), disjoint(RX, RR, RY, RT), disjoint(RV, RY, RT)
+{
+  %ww = slice.sub(pv, w, d)
+  (%y2, %t2) = call llm_rms_suma_tap_fused<RA, RX, RV, RY, RT>(a, x, %ww, y, tap, d, eps, sy, st_tap)
+  return (sr, %y2, %t2)
+}
+
+; ¿Es la GPU de un Mac? Allí va `llm_linear_q4f_m`, con sus matrices de 8 × 8 y ocho hilos por salida.
+fn gl_en_apple<>() -> (si: bool)
+{
+  %si = variant(when env.gpu_unified == 1:u64<wrap> => {
+    yield true
+  }, else => {
+    yield false
+  } | select = once)
+  return (%si)
 }
 
 ; y = x·Wᵀ, con x de (filas, k), y de (filas, n) y W de n × k en la palabra `q` de `pq`.
+; En la GPU de un Mac, `llm_linear_q4f_m` usa matrices de 8 × 8 desde 5 filas y gana con creces; con 1 a 4 filas,
+; `llm_linear_q4f` lee palabras de 32 bits (8 pesos por lectura) y es más rápido que las cadenas de un peso por vuelta.
 fn gl_lineal<RX, RQ, RS, RZ, RY>(x: slice<RX, shr, f32<ieee754>>, pq: slice<RQ, shr, u32<wrap>>, ps: slice<RS, shr, f16<ieee754>>, pz: slice<RZ, shr, f16<ieee754>>, q: u64<wrap>, y: slice<RY, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<RY>) -> (sy': st<RY>)
 where disjoint(RX, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
 {
@@ -235,7 +250,18 @@ where disjoint(RX, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
   %w = slice.sub(pq, q, %nw)
   %s = slice.sub(ps, %g, %ng)
   %z = slice.sub(pz, %g, %ng)
-  %s1 = call llm_linear_q4f<RX, RQ, RS, RZ, RY>(x, %w, %s, %z, y, k, n, sy)
+  %apple = call gl_en_apple<>()
+  %lx = slice.len(x)
+  %filas = u64.div<wrap>(%lx, k)
+  %muchas = u64.ge(%filas, 5:u64<wrap>)
+  %usa_m = bool.and(%apple, %muchas)
+  %s1 = gamma(%usa_m, then = {
+    %sm = call llm_linear_q4f_m<RX, RQ, RS, RZ, RY>(x, %w, %s, %z, y, k, n, sy)
+    yield %sm
+  }, else = {
+    %sc = call llm_linear_q4f<RX, RQ, RS, RZ, RY>(x, %w, %s, %z, y, k, n, sy)
+    yield %sc
+  })
   return (%s1)
 }
 
@@ -1118,21 +1144,61 @@ where disjoint(C, P, V, K, T1, T2, T3, T4)
   (%b1, %a3, %c3) = call q35_norm_rope<T1, T3, V, V, V, T2>(%xq, %rq, %qn, %cs, %sn, %q, %dh, %dh, %rot, s2) lend(%a2, %c2)
   (%k1, %a4, %c4) = call q35_norm_rope_f16<T1, T3, V, V, V, K>(%xk, %rk, %kn, %cs, %sn, %kes, %dh, %dh, %rot, sk) lend(%a3, %c3)
   (%k2, %a5) = call q35_to_f16<T1, K>(%xv, %ves, %k1) lend(%a4)
-  (%a6, %b2, %k3) = call q35_attn_scores_u32<T2, K, T1>(%q, %kve, %s, %nh, %hkv, %dh, %ln, escala, %a5) lend(%b1, %k2)
-  (%d1, %a7) = call llm_attn_chunk_max<T1, T4>(%s, %pm, %ln, %trozo, %nc, s4) lend(%a6)
-  (%c5, %a8, %d2) = call llm_attn_probs<T1, T4, T3>(%s, %pm, %p, %ln, %trozo, %nc, %c4) lend(%a7, %d1)
-  ; Un solo trozo no necesita juntar nada.
-  %uno = u64.eq(%nc, 1:u64<wrap>)
-  (%k9, %a9, %b9, %c9, %d9) = gamma(%uno, then = {
-    (%b3, %c6, %k4, %a10) = call q35_attn_out_gate<T3, K, T1, T2>(%p, %vve, %puerta, %og, %nh, %hkv, %dh, %ln, %dh, 0:u64<wrap>, %b2) lend(%c5, %k3, %a8)
-    yield (%k4, %a10, %b3, %c6, %d2)
+  %que = call gl_lee<P>(sitio, 22:u64<wrap>, 0:u64<wrap>)
+  %fa_qbit = u64.and(%que, 256:u64<wrap>)
+  %fa_q16 = u64.and(%que, 16:u64<wrap>)
+  %fa_on0 = u64.ne(%fa_qbit, 0:u64<wrap>)
+  %fa_no16 = u64.eq(%fa_q16, 0:u64<wrap>)
+  %fa_on = bool.and(%fa_on0, %fa_no16)
+  %fa_dh_ok = u64.eq(%dh, 128:u64<wrap>)
+  %fa_nh_pos = u64.gt(%nh, 0:u64<wrap>)
+  %fa_hkv_pos = u64.gt(%hkv, 0:u64<wrap>)
+  %fa_hkv_s = select(%fa_hkv_pos, %hkv, 1:u64<wrap>)
+  %fa_h_rem = u64.rem<wrap>(%nh, %fa_hkv_s)
+  %fa_grp_ok = u64.eq(%fa_h_rem, 0:u64<wrap>)
+  %fa_l_lo = u64.gt(%ln, 0:u64<wrap>)
+  %fa_l_hi = u64.le(%ln, 1048576:u64<wrap>)
+  %fd_l63 = u64.add<wrap>(%ln, 63:u64<wrap>)
+  %fd_nblk = u64.div<wrap>(%fd_l63, 64:u64<wrap>)
+  %fd_s_want = u64.min(%fd_nblk, 32:u64<wrap>)
+  %fd_per_s = u64.mul<wrap>(%nh, 130:u64<wrap>)
+  %fd_per_s_pos = u64.gt(%fd_per_s, 0:u64<wrap>)
+  %fd_per_s_s = select(%fd_per_s_pos, %fd_per_s, 1:u64<wrap>)
+  %fd_s_mem = u64.div<wrap>(%vs, %fd_per_s_s)
+  %fd_ns = u64.min(%fd_s_want, %fd_s_mem)
+  %fd_ns_ok = u64.ge(%fd_ns, 1:u64<wrap>)
+  %fd_c0 = bool.and(%fa_on, %fa_dh_ok)
+  %fd_c1 = bool.and(%fd_c0, %fa_nh_pos)
+  %fd_c2 = bool.and(%fd_c1, %fa_hkv_pos)
+  %fd_c3 = bool.and(%fd_c2, %fa_grp_ok)
+  %fd_c4 = bool.and(%fd_c3, %fa_l_lo)
+  %fd_c5 = bool.and(%fd_c4, %fa_l_hi)
+  %usa_fd = bool.and(%fd_c5, %fd_ns_ok)
+  (%k9, %a9, %b9, %c9, %d9) = gamma(%usa_fd, then = {
+    %fd_p0 = u64.sub<wrap>(%ln, 1:u64<wrap>)
+    %fd_part_len = u64.mul<wrap>(%fd_ns, %fd_per_s)
+    %fd_part = slice.sub(t3, %ip, %fd_part_len)
+    (%c5, %b2, %k3) = call llm_bloque_flash_split<T2, K, K, T3>(%q, %kve, %vve, %fd_part, %nh, %hkv, %dh, %ln, 1:u64<wrap>, %fd_p0, 1073741824:u64<wrap>, 1:u64<wrap>, %fd_ns, escala, %c4) lend(%b1, %k2)
+    (%b3, %c6, %a6) = call llm_bloque_flash_merge_gate<T3, T1, T2>(%fd_part, %puerta, %og, %nh, 1:u64<wrap>, %dh, %fd_ns, %hd, 0:u64<wrap>, %b2) lend(%c5, %a5)
+    yield (%k3, %a6, %b3, %c6, s4)
   }, else = {
-    %pl = slice.sub(t1, %ipl, %npm)
-    %po = slice.sub(t1, %ipo, %npo)
-    (%a10, %c6) = call llm_attn_chunk_sum<T3, T1>(%p, %pl, %ln, %trozo, %nc, %a8) lend(%c5)
-    (%a11, %c7, %k4) = call llm_attn_chunk_out<T3, K, T1>(%p, %vve, %po, %nh, %hkv, %dh, %ln, %trozo, %nc, %a10) lend(%c6, %k3)
-    (%b3, %d3, %a12) = call q35_attn_combine_gate<T4, T1, T1, T1, T2>(%pm, %pl, %po, %puerta, %og, %nh, %dh, %nc, %dh, 0:u64<wrap>, %b2) lend(%d2, %a11)
-    yield (%k4, %a12, %b3, %c7, %d3)
+    (%a6, %b2, %k3) = call q35_attn_scores_u32<T2, K, T1>(%q, %kve, %s, %nh, %hkv, %dh, %ln, escala, %a5) lend(%b1, %k2)
+    (%d1, %a7) = call llm_attn_chunk_max<T1, T4>(%s, %pm, %ln, %trozo, %nc, s4) lend(%a6)
+    (%c5, %a8, %d2) = call llm_attn_probs<T1, T4, T3>(%s, %pm, %p, %ln, %trozo, %nc, %c4) lend(%a7, %d1)
+    ; Un solo trozo no necesita juntar nada.
+    %uno = u64.eq(%nc, 1:u64<wrap>)
+    (%k8, %a8f, %b8, %c8, %d8) = gamma(%uno, then = {
+      (%b3, %c6, %k4, %a10) = call q35_attn_out_gate<T3, K, T1, T2>(%p, %vve, %puerta, %og, %nh, %hkv, %dh, %ln, %dh, 0:u64<wrap>, %b2) lend(%c5, %k3, %a8)
+      yield (%k4, %a10, %b3, %c6, %d2)
+    }, else = {
+      %pl = slice.sub(t1, %ipl, %npm)
+      %po = slice.sub(t1, %ipo, %npo)
+      (%a10, %c6) = call llm_attn_chunk_sum<T3, T1>(%p, %pl, %ln, %trozo, %nc, %a8) lend(%c5)
+      (%a11, %c7, %k4) = call llm_attn_chunk_out<T3, K, T1>(%p, %vve, %po, %nh, %hkv, %dh, %ln, %trozo, %nc, %a10) lend(%c6, %k3)
+      (%b3, %d3, %a12) = call q35_attn_combine_gate<T4, T1, T1, T1, T2>(%pm, %pl, %po, %puerta, %og, %nh, %dh, %nc, %dh, 0:u64<wrap>, %b2) lend(%d2, %a11)
+      yield (%k4, %a12, %b3, %c7, %d3)
+    })
+    yield (%k8, %a8f, %b8, %c8, %d8)
   })
   return (%k9, %a9, %b9, %c9, %d9)
 }
@@ -1158,22 +1224,29 @@ where disjoint(C, K), disjoint(X, K), disjoint(R, K), disjoint(V, K)
   %lv = u64.sub<wrap>(%lx, %kd)
   %xv = slice.sub(x, %kd, %lv)
   %kn = slice.sub(pv, %vkn, %dh)
-  %nro = u64.shr<wrap>(%rot, 1:u64<wrap>)
-  %n1 = u64.sub<wrap>(n, 1:u64<wrap>)
-  %ncs0 = u64.mul<wrap>(%n1, %paso)
-  %ncs = u64.add<wrap>(%ncs0, %nro)
-  %pro = u64.mul<wrap>(pos, %paso)
-  %pcs = u64.add<wrap>(%vcos, %pro)
-  %psn = u64.add<wrap>(%vsin, %pro)
-  %cs = slice.sub(pv, %pcs, %ncs)
-  %sn = slice.sub(pv, %psn, %ncs)
   %oes = u64.mul<wrap>(pos, %kd)
   %nes = u64.mul<wrap>(n, %kd)
   %ike = u64.add<wrap>(k0, %oes)
   %ive = u64.add<wrap>(v0, %oes)
   %kes = slice.sub(kv, %ike, %nes)
   %ves = slice.sub(kv, %ive, %nes)
-  %k1 = call llm_bloque_k<X, R, V, V, V, K>(x, r, %kn, %cs, %sn, %kes, %dh, %hkv, ancho, %paso, %rot, sk)
+  %sin_rope = u64.eq(%paso, 0:u64<wrap>)
+  %k1 = gamma(%sin_rope, then = {
+    %k0s = call llm_bloque_k_sin_rope<X, R, V, K>(x, r, %kn, %kes, %dh, %hkv, ancho, sk)
+    yield %k0s
+  }, else = {
+    %nro = u64.shr<wrap>(%rot, 1:u64<wrap>)
+    %n1 = u64.sub<wrap>(n, 1:u64<wrap>)
+    %ncs0 = u64.mul<wrap>(%n1, %paso)
+    %ncs = u64.add<wrap>(%ncs0, %nro)
+    %pro = u64.mul<wrap>(pos, %paso)
+    %pcs = u64.add<wrap>(%vcos, %pro)
+    %psn = u64.add<wrap>(%vsin, %pro)
+    %cs = slice.sub(pv, %pcs, %ncs)
+    %sn = slice.sub(pv, %psn, %ncs)
+    %k0r = call llm_bloque_k<X, R, V, V, V, K>(x, r, %kn, %cs, %sn, %kes, %dh, %hkv, ancho, %paso, %rot, sk)
+    yield %k0r
+  })
   %k2 = call llm_bloque_v<X, K>(%xv, %ves, %kd, ancho, %k1)
   return (%k2)
 }
@@ -1243,15 +1316,6 @@ where disjoint(C, P, V, K, T1, T2, T3, T4)
   %r = slice.sub(t3, ir, %nn)
   %sale = slice.sub(t3, isa, %nq)
   %qn = slice.sub(pv, %vqn, %dh)
-  %nro = u64.shr<wrap>(%rot, 1:u64<wrap>)
-  %t1m = u64.sub<wrap>(nt, 1:u64<wrap>)
-  %ncs0 = u64.mul<wrap>(%t1m, %paso)
-  %ncs = u64.add<wrap>(%ncs0, %nro)
-  %pro = u64.mul<wrap>(pos, %paso)
-  %pcs = u64.add<wrap>(%vcos, %pro)
-  %psn = u64.add<wrap>(%vsin, %pro)
-  %cs = slice.sub(pv, %pcs, %ncs)
-  %sn = slice.sub(pv, %psn, %ncs)
   %ove = u64.mul<wrap>(%desde, %kd)
   %nve = u64.mul<wrap>(%l, %kd)
   %ikv = u64.add<wrap>(k0, %ove)
@@ -1259,7 +1323,23 @@ where disjoint(C, P, V, K, T1, T2, T3, T4)
   %kve = slice.sub(kv, %ikv, %nve)
   %vve = slice.sub(kv, %ivv, %nve)
 
-  (%b1, %a4, %c3) = call llm_bloque_q<T1, T3, V, V, V, T2>(%x, %r, %qn, %cs, %sn, %q, %dh, nt, ancho, %paso, %rot, s2) lend(s1, s3)
+  %sin_rope = u64.eq(%paso, 0:u64<wrap>)
+  (%b1, %a4, %c3) = gamma(%sin_rope, then = {
+    (%b0, %a0, %c0) = call llm_bloque_q_sin_rope<T1, T3, V, T2>(%x, %r, %qn, %q, %dh, nt, ancho, s2) lend(s1, s3)
+    yield (%b0, %a0, %c0)
+  }, else = {
+    %nro = u64.shr<wrap>(%rot, 1:u64<wrap>)
+    %t1m = u64.sub<wrap>(nt, 1:u64<wrap>)
+    %ncs0 = u64.mul<wrap>(%t1m, %paso)
+    %ncs = u64.add<wrap>(%ncs0, %nro)
+    %pro = u64.mul<wrap>(pos, %paso)
+    %pcs = u64.add<wrap>(%vcos, %pro)
+    %psn = u64.add<wrap>(%vsin, %pro)
+    %cs = slice.sub(pv, %pcs, %ncs)
+    %sn = slice.sub(pv, %psn, %ncs)
+    (%b0, %a0, %c0) = call llm_bloque_q<T1, T3, V, V, V, T2>(%x, %r, %qn, %cs, %sn, %q, %dh, nt, ancho, %paso, %rot, s2) lend(s1, s3)
+    yield (%b0, %a0, %c0)
+  })
   (%a10, %b2, %c7, %e3) = gamma(pasa, then = {
     ; Un trozo de 512 posiciones y 4 cabezas por cada una de claves en cada lote.
     %lot0 = u64.add<wrap>(nt, 3:u64<wrap>)
@@ -1293,14 +1373,205 @@ where disjoint(C, P, V, K, T1, T2, T3, T4)
   return (%a10, %b2, %c7, %e3)
 }
 
-; La atención de T filas que son posiciones seguidas de una conversación, desde `pos`: de la salida
-; `r` del producto de entrada a `og`.
-fn gl_junta<C, P, V, K, T1, T2, T3, T4>(
-  cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, c: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, k0: u64<wrap>, v0: u64<wrap>, base: u64<wrap>, eps: f32<ieee754>, escala: f32<ieee754>,
+; Igual que `gl_atiende` con `pasa = false`, pero funde `q35_gate_mul` al combinar los trozos y
+; escribe directo en `iog` de t2 leyendo la puerta desde `x` en t1 (sin pasar por t3).
+; Con `sin_copia`, si entra por FlashAttention (`usa_fa`), escribe directo en `isale` de t3 sin
+; copiar a `og` y devuelve `en_sale = true`.
+fn gl_atiende_gate<C, P, V, K, T1, T2, T3, T4>(
+  cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, c: u64<wrap>, b: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, k0: u64<wrap>, v0: u64<wrap>, base: u64<wrap>,
+  ancho: u64<wrap>, ix: u64<wrap>, ir: u64<wrap>, iog: u64<wrap>, pga: u64<wrap>, isale: u64<wrap>, sin_copia: bool, causal: bool, escala: f32<ieee754>,
+  pv: slice<V, shr, f32<ieee754>>, kv: slice<K, shr, f16<ieee754>>,
+  t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>,
+  s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>
+) -> (s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>, en_sale: bool)
+where disjoint(C, P, V, K, T1, T2, T3, T4)
+{
+  %h1 = cast<u64<wrap>>(cfg[3:u64<wrap>])
+  %hkv = cast<u64<wrap>>(cfg[4:u64<wrap>])
+  %dh = cast<u64<wrap>>(cfg[5:u64<wrap>])
+  %trozo = cast<u64<wrap>>(cfg[6:u64<wrap>])
+  %vqn = call gl_lee<C>(cfg, c, 8:u64<wrap>)
+  %vcos = call gl_lee<C>(cfg, c, 10:u64<wrap>)
+  %vsin = call gl_lee<C>(cfg, c, 11:u64<wrap>)
+  %paso = call gl_lee<C>(cfg, c, 12:u64<wrap>)
+  %rot = call gl_lee<C>(cfg, c, 13:u64<wrap>)
+  %ven = call gl_lee<C>(cfg, c, 14:u64<wrap>)
+  %hd = u64.mul<wrap>(%h1, %dh)
+  %kd = u64.mul<wrap>(%hkv, %dh)
+  %porf = u64.div<wrap>(ancho, %dh)
+
+  ; Las claves que ve alguna fila, desde el principio de un trozo.
+  %toda = u64.eq(%ven, 0:u64<wrap>)
+  %p1 = u64.add<wrap>(pos, 1:u64<wrap>)
+  %pmin = u64.min(%p1, %ven)
+  %d0 = u64.sub<wrap>(%p1, %pmin)
+  %d1 = u64.div<wrap>(%d0, %trozo)
+  %d2 = u64.mul<wrap>(%d1, %trozo)
+  %d3 = select(%toda, 0:u64<wrap>, %d2)
+  %desde = u64.max(base, %d3)
+  %fin = u64.add<wrap>(pos, nt)
+  %l = u64.sub<wrap>(%fin, %desde)
+  %p0 = u64.sub<wrap>(pos, %desde)
+  %tr1 = u64.sub<wrap>(%trozo, 1:u64<wrap>)
+  %nc0 = u64.add<wrap>(%l, %tr1)
+  %nc = u64.div<wrap>(%nc0, %trozo)
+  %izq = select(%toda, 1073741824:u64<wrap>, %ven)
+  %der = select(causal, 1:u64<wrap>, %izq)
+  %nh = u64.mul<wrap>(%h1, nt)
+  %nsp = u64.mul<wrap>(%nh, %l)
+  %npm = u64.mul<wrap>(%nh, %nc)
+  %npo = u64.mul<wrap>(%npm, %dh)
+
+  %nx = u64.mul<wrap>(nt, ancho)
+  %nn = u64.mul<wrap>(nt, %porf)
+  %nq = u64.mul<wrap>(nt, %hd)
+  %ps1 = call gl_lee<P>(sitio, b, 1:u64<wrap>)
+  %ppl = call gl_lee<P>(sitio, b, 2:u64<wrap>)
+  %ppo = call gl_lee<P>(sitio, b, 3:u64<wrap>)
+  %pq = call gl_lee<P>(sitio, b, 6:u64<wrap>)
+  %pp = call gl_lee<P>(sitio, b, 8:u64<wrap>)
+  %ppm = call gl_lee<P>(sitio, b, 11:u64<wrap>)
+  %x = slice.sub(t1, ix, %nx)
+  %q = slice.sub(t2, %pq, %nq)
+  %r = slice.sub(t3, ir, %nn)
+  %og = slice.sub(t2, iog, %nq)
+  %qn = slice.sub(pv, %vqn, %dh)
+  %ove = u64.mul<wrap>(%desde, %kd)
+  %nve = u64.mul<wrap>(%l, %kd)
+  %ikv = u64.add<wrap>(k0, %ove)
+  %ivv = u64.add<wrap>(v0, %ove)
+  %kve = slice.sub(kv, %ikv, %nve)
+  %vve = slice.sub(kv, %ivv, %nve)
+
+  %sin_rope = u64.eq(%paso, 0:u64<wrap>)
+  (%b1, %a4, %c3) = gamma(%sin_rope, then = {
+    (%b0, %a0, %c0) = call llm_bloque_q_sin_rope<T1, T3, V, T2>(%x, %r, %qn, %q, %dh, nt, ancho, s2) lend(s1, s3)
+    yield (%b0, %a0, %c0)
+  }, else = {
+    %nro = u64.shr<wrap>(%rot, 1:u64<wrap>)
+    %t1m = u64.sub<wrap>(nt, 1:u64<wrap>)
+    %ncs0 = u64.mul<wrap>(%t1m, %paso)
+    %ncs = u64.add<wrap>(%ncs0, %nro)
+    %pro = u64.mul<wrap>(pos, %paso)
+    %pcs = u64.add<wrap>(%vcos, %pro)
+    %psn = u64.add<wrap>(%vsin, %pro)
+    %cs = slice.sub(pv, %pcs, %ncs)
+    %sn = slice.sub(pv, %psn, %ncs)
+    (%b0, %a0, %c0) = call llm_bloque_q<T1, T3, V, V, V, T2>(%x, %r, %qn, %cs, %sn, %q, %dh, nt, ancho, %paso, %rot, s2) lend(s1, s3)
+    yield (%b0, %a0, %c0)
+  })
+  %que = call gl_lee<P>(sitio, 22:u64<wrap>, 0:u64<wrap>)
+  %nb = cast<u64<wrap>>(cfg[14:u64<wrap>])
+  %psale = call gl_lee<P>(sitio, b, 9:u64<wrap>)
+  %fa_qbit = u64.and(%que, 256:u64<wrap>)
+  %fa_q16 = u64.and(%que, 16:u64<wrap>)
+  %fa_on0 = u64.ne(%fa_qbit, 0:u64<wrap>)
+  %fa_no16 = u64.eq(%fa_q16, 0:u64<wrap>)
+  %fa_on = bool.and(%fa_on0, %fa_no16)
+  %fa_nt_lo = u64.ge(nt, 16:u64<wrap>)
+  %fa_nt_hi = u64.le(nt, %nb)
+  %fa_dh_ok = u64.eq(%dh, 128:u64<wrap>)
+  %fa_hkv_pos = u64.gt(%hkv, 0:u64<wrap>)
+  %fa_hkv_s = select(%fa_hkv_pos, %hkv, 1:u64<wrap>)
+  %fa_h_rem = u64.rem<wrap>(%h1, %fa_hkv_s)
+  %fa_grp_ok = u64.eq(%fa_h_rem, 0:u64<wrap>)
+  %fa_l_lo = u64.gt(%l, 0:u64<wrap>)
+  %fa_l_hi = u64.le(%l, 1048576:u64<wrap>)
+  %fa_c0 = bool.and(%fa_on, %fa_nt_lo)
+  %fa_c1 = bool.and(%fa_c0, %fa_nt_hi)
+  %fa_c2 = bool.and(%fa_c1, %fa_dh_ok)
+  %fa_c3 = bool.and(%fa_c2, %fa_hkv_pos)
+  %fa_c4 = bool.and(%fa_c3, %fa_grp_ok)
+  %fa_c5 = bool.and(%fa_c4, %fa_l_lo)
+  %usa_fa = bool.and(%fa_c5, %fa_l_hi)
+
+  (%a11, %b5, %c6, %e4, %en_sale) = gamma(%usa_fa, then = {
+    ; Con `sin_copia`, escribimos directo en `isale` (T3) y omitimos `q35_copy` hacia `og` (T2).
+    ; Si no, escribimos en `sale` (T3), disjunta de `q` (T2), y copiamos a `og` (T2).
+    %sale_off = select(sin_copia, isale, %psale)
+    %sale = slice.sub(t3, %sale_off, %nq)
+    (%c4, %b2, %a5) = call llm_bloque_flash_gate<T2, K, K, T1, T3>(%q, %kve, %vve, %x, %sale, %h1, %hkv, %dh, %hd, %l, nt, %p0, %izq, %der, ancho, pga, escala, %c3) lend(%b1, %a4)
+    (%b3, %c5) = gamma(sin_copia, then = {
+      yield (%b2, %c4)
+    }, else = {
+      (%b3c, %c5c) = call q35_copy<T3, T2>(%sale, %og, %b2) lend(%c4)
+      yield (%b3c, %c5c)
+    })
+    yield (%a5, %b3, %c5, s4, sin_copia)
+  }, else = {
+    ; Para bloques pequeños (1 <= nt < 16), FlashDecoding GQA dividido en bloques de 64 claves.
+    %fd_nt_lo = u64.ge(nt, 1:u64<wrap>)
+    %fd_nt_hi = u64.lt(nt, 16:u64<wrap>)
+    %fd_nt_ok = bool.and(%fd_nt_lo, %fd_nt_hi)
+    %fd_h1_pos = u64.gt(%h1, 0:u64<wrap>)
+    %fd_c0 = bool.and(%fa_on, %fd_nt_ok)
+    %fd_c1 = bool.and(%fd_c0, %fa_dh_ok)
+    %fd_c2 = bool.and(%fd_c1, %fd_h1_pos)
+    %fd_c3 = bool.and(%fd_c2, %fa_hkv_pos)
+    %fd_c4 = bool.and(%fd_c3, %fa_grp_ok)
+    %fd_c5 = bool.and(%fd_c4, %fa_l_lo)
+    %fd_ok = bool.and(%fd_c5, %fa_l_hi)
+
+    %fd_grp = u64.div<wrap>(%h1, %fa_hkv_s)
+    %fd_q_rows = u64.mul<wrap>(%fd_grp, nt)
+    %fd_qr31 = u64.add<wrap>(%fd_q_rows, 31:u64<wrap>)
+    %fd_nqt = u64.div<wrap>(%fd_qr31, 32:u64<wrap>)
+    %fd_q_tgs = u64.mul<wrap>(%hkv, %fd_nqt)
+    %fd_q_tgs_pos = u64.gt(%fd_q_tgs, 0:u64<wrap>)
+    %fd_q_tgs_s = select(%fd_q_tgs_pos, %fd_q_tgs, 1:u64<wrap>)
+    %fd_l63 = u64.add<wrap>(%l, 63:u64<wrap>)
+    %fd_nblk = u64.div<wrap>(%fd_l63, 64:u64<wrap>)
+    %fd_s_cap0 = u64.div<wrap>(64:u64<wrap>, %fd_q_tgs_s)
+    %fd_s_cap_pos = u64.gt(%fd_s_cap0, 0:u64<wrap>)
+    %fd_s_cap = select(%fd_s_cap_pos, %fd_s_cap0, 1:u64<wrap>)
+    %fd_s_want = u64.min(%fd_nblk, %fd_s_cap)
+
+    %fd_t3_gt = u64.gt(%psale, %pp)
+    %fd_t3_diff = u64.sub<wrap>(%psale, %pp)
+    %fd_t3_avail = select(%fd_t3_gt, %fd_t3_diff, 0:u64<wrap>)
+    %fd_per_s = u64.mul<wrap>(%nh, 130:u64<wrap>)
+    %fd_per_s_pos = u64.gt(%fd_per_s, 0:u64<wrap>)
+    %fd_per_s_s = select(%fd_per_s_pos, %fd_per_s, 1:u64<wrap>)
+    %fd_s_mem = u64.div<wrap>(%fd_t3_avail, %fd_per_s_s)
+    %fd_ns0 = u64.min(%fd_s_want, %fd_s_mem)
+    %fd_ns = u64.min(%fd_ns0, 256:u64<wrap>)
+    %fd_ns_ok = u64.ge(%fd_ns, 1:u64<wrap>)
+    %usa_fd = bool.and(%fd_ok, %fd_ns_ok)
+
+    (%a10, %b4f, %c6f, %e4f) = gamma(%usa_fd, then = {
+      %fd_part_len = u64.mul<wrap>(%fd_ns, %fd_per_s)
+      %fd_part = slice.sub(t3, %pp, %fd_part_len)
+      (%c4, %b2) = call llm_bloque_flash_split<T2, K, K, T3>(%q, %kve, %vve, %fd_part, %h1, %hkv, %dh, %l, nt, %p0, %izq, %der, %fd_ns, escala, %c3) lend(%b1)
+      (%b3, %c5, %a5) = call llm_bloque_flash_merge_gate<T3, T1, T2>(%fd_part, %x, %og, %h1, nt, %dh, %fd_ns, ancho, pga, %b2) lend(%c4, %a4)
+      yield (%a5, %b3, %c5, s4)
+    }, else = {
+      %s = slice.sub(t1, %ps1, %nsp)
+      %pl = slice.sub(t1, %ppl, %npm)
+      %po = slice.sub(t1, %ppo, %npo)
+      %lens = slice.len(%s)
+      %p = slice.sub(t3, %pp, %lens)
+      %pm = slice.sub(t4, %ppm, %npm)
+      (%a5, %b4) = call llm_bloque_puntua<T2, K, T1>(%q, %kve, %s, %nh, %hkv, %dh, %l, nt, %p0, %izq, %der, escala, %a4) lend(%b1)
+      (%e1, %a6) = call llm_attn_chunk_max<T1, T4>(%s, %pm, %l, %trozo, %nc, s4) lend(%a5)
+      (%c4, %a7, %e2) = call llm_bloque_probs<T1, T4, T3>(%s, %pm, %p, %l, %trozo, %nc, %c3) lend(%a6, %e1)
+      (%a8, %c5) = call llm_attn_chunk_sum<T3, T1>(%p, %pl, %l, %trozo, %nc, %a7) lend(%c4)
+      (%a9, %c6) = call llm_attn_chunk_out<T3, K, T1>(%p, %vve, %po, %nh, %hkv, %dh, %l, %trozo, %nc, %a8) lend(%c5)
+      (%b5, %e4, %a11) = call llm_bloque_combina_gate<T4, T1, T1, T1, T2>(%pm, %pl, %po, %x, %og, %h1, nt, %dh, %nc, ancho, pga, %b4) lend(%e2, %a9)
+      yield (%a11, %b5, %c6, %e4)
+    })
+    yield (%a10, %b4f, %c6f, %e4f, false)
+  })
+  return (%a11, %b5, %c6, %e4, %en_sale)
+}
+
+; La atención de `nt` posiciones seguidas de una conversación, desde `pos`, empezando en la fila `de`
+; de la pasada: de la salida `r` del producto de entrada a `og` (o a `isale` de t3 con `sin_copia`).
+fn gl_junta_tramo<C, P, V, K, T1, T2, T3, T4>(
+  cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, c: u64<wrap>, de: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, k0: u64<wrap>, v0: u64<wrap>, base: u64<wrap>, isale: u64<wrap>, sin_copia: bool, eps: f32<ieee754>, escala: f32<ieee754>,
   pv: slice<V, shr, f32<ieee754>>, kv: slice<K, mut, f16<ieee754>>,
   t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>,
   sk: st<K>, s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>
-) -> (sk': st<K>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>)
+) -> (sk': st<K>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>, en_sale: bool)
 where disjoint(C, P, V, K, T1, T2, T3, T4)
 {
   %h1 = cast<u64<wrap>>(cfg[3:u64<wrap>])
@@ -1314,24 +1585,36 @@ where disjoint(C, P, V, K, T1, T2, T3, T4)
   %porf = u64.div<wrap>(%ancho, %dh)
   %dhf = cast<f32<ieee754>>(%dh)
   %nr = u64.mul<wrap>(nt, %ancho)
-  %nog = u64.mul<wrap>(nt, %hd)
   %nn = u64.mul<wrap>(nt, %porf)
   %nk = u64.sub<wrap>(%nn, %h1)
   %nxk = u64.sub<wrap>(%nr, %hd)
   %pog = call gl_lee<P>(sitio, 4:u64<wrap>, 0:u64<wrap>)
   %pn = call gl_lee<P>(sitio, 7:u64<wrap>, 0:u64<wrap>)
-  %psa = call gl_lee<P>(sitio, 9:u64<wrap>, 0:u64<wrap>)
-  %r = slice.sub(t1, 0:u64<wrap>, %nr)
+  %ir0 = u64.mul<wrap>(de, %ancho)
+  %r = slice.sub(t1, %ir0, %nr)
   %xk = slice.sub(%r, %hd, %nxk)
-  %og = slice.sub(t2, %pog, %nog)
+  %iog0 = u64.mul<wrap>(de, %hd)
+  %iog = u64.add<wrap>(%pog, %iog0)
   %nrm = slice.sub(t3, %pn, %nn)
   %rk = slice.sub(%nrm, %h1, %nk)
-  %sale = slice.sub(t3, %psa, %nog)
   (%c1, %a1) = call q35_row_inv<T1, T3>(%r, %nrm, %dh, %dh, %dhf, eps, s3) lend(s1)
   (%k1, %a2, %c2) = call gl_guarda<C, T1, T3, V, K>(cfg, c, nt, pos, k0, v0, %ancho, %xk, %rk, pv, kv, sk) lend(%a1, %c1)
-  (%a3, %b1, %c3, %d1, %k2) = call gl_atiende<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, c, 0:u64<wrap>, nt, pos, k0, v0, base, %ancho, 0:u64<wrap>, %pn, %psa, true, false, escala, pv, kv, t1, t2, t3, t4, %a2, s2, %c2, s4) lend(%k1)
-  (%b2, %c4, %a4) = call q35_gate_mul<T3, T1, T2>(%sale, %r, %og, %hd, %ancho, %pga, %b1) lend(%c3, %a3)
-  return (%k2, %a4, %b2, %c4, %d1)
+  (%a3, %b1, %c3, %d1, %en_sale, %k2) = call gl_atiende_gate<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, c, 0:u64<wrap>, nt, pos, k0, v0, base, %ancho, %ir0, %pn, %iog, %pga, isale, sin_copia, true, escala, pv, kv, t1, t2, t3, t4, %a2, s2, %c2, s4) lend(%k1)
+  return (%k2, %a3, %b1, %c3, %d1, %en_sale)
+}
+
+; La atención de T filas que son posiciones seguidas de una conversación, desde `pos`: de la salida
+; `r` del producto de entrada a `og`.
+fn gl_junta<C, P, V, K, T1, T2, T3, T4>(
+  cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, c: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, k0: u64<wrap>, v0: u64<wrap>, base: u64<wrap>, eps: f32<ieee754>, escala: f32<ieee754>,
+  pv: slice<V, shr, f32<ieee754>>, kv: slice<K, mut, f16<ieee754>>,
+  t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>,
+  sk: st<K>, s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>
+) -> (sk': st<K>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>)
+where disjoint(C, P, V, K, T1, T2, T3, T4)
+{
+  (%k1, %a1, %b1, %c1, %d1, %es) = call gl_junta_tramo<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, c, 0:u64<wrap>, nt, pos, k0, v0, base, 0:u64<wrap>, false, eps, escala, pv, kv, t1, t2, t3, t4, sk, s1, s2, s3, s4)
+  return (%k1, %a1, %b1, %c1, %d1)
 }
 
 ; Cuántas filas de la tabla, desde la `i` y sin pasar de `n`, son posiciones seguidas de una
@@ -1621,15 +1904,15 @@ where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4)
 
 ; Una capa para T filas, las de la tabla `fil` desde la `f0`: de h a h. Con `junta`, son posiciones
 ; seguidas de una conversación y su atención va en un lanzamiento por etapa. Si `hay`, la capa de antes, con las cuentas unidas, ya ha dejado
-; en `t2` lo que pide la primera norma.
-fn gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(
-  que: u64<wrap>, cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, fil: slice<F, shr, u64<wrap>>, cac: slice<G, shr, u64<wrap>>, capa: u64<wrap>, nt: u64<wrap>, f0: u64<wrap>, junta: bool, hay: bool,
+; en `t2` lo que pide la primera norma. Con `con_tap`, funde la escritura del estado final en `tap` dentro de la última `gl_norma_suma` (si no va con `gl_unidas`).
+fn gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4, D>(
+  que: u64<wrap>, cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, shr, u64<wrap>>, fil: slice<F, shr, u64<wrap>>, cac: slice<G, shr, u64<wrap>>, capa: u64<wrap>, nt: u64<wrap>, f0: u64<wrap>, junta: bool, hay: bool, con_tap: bool,
   eps: f32<ieee754>, eps2: f32<ieee754>, escala: f32<ieee754>,
   pq: slice<Q, shr, u32<wrap>>, ps: slice<S, shr, f16<ieee754>>, pz: slice<Z, shr, f16<ieee754>>, pv: slice<V, shr, f32<ieee754>>, kv: slice<K, mut, f16<ieee754>>, h: slice<H, mut, f32<ieee754>>,
-  t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>,
-  sk: st<K>, sh: st<H>, s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>
-) -> (sk': st<K>, sh': st<H>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>)
-where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4)
+  t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>, tap: slice<D, mut, f32<ieee754>>,
+  sk: st<K>, sh: st<H>, s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>, sd: st<D>
+) -> (sk': st<K>, sh': st<H>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>, sd': st<D>)
+where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4, D)
 {
   %capas = cast<u64<wrap>>(cfg[0:u64<wrap>])
   %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
@@ -1682,7 +1965,13 @@ where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4)
     (%a, %d, %cc) = call gl_producto<T3, Q, S, Z, T1, T4>(que, %x, pq, ps, pz, %qin, %r, %dim, %ancho, t4, %pe4, s1, s4) lend(%c1)
     yield (%a, %b, %cc, %d, %hs)
   })
-  (%k2, %a2, %b2, %c3, %d2) = gamma(junta, then = {
+  %nb = cast<u64<wrap>>(cfg[14:u64<wrap>])
+  %hay_nb = u64.gt(%nb, 0:u64<wrap>)
+  %q64_j = u64.and(que, 64:u64<wrap>)
+  %sin_pasa = u64.eq(%q64_j, 0:u64<wrap>)
+  %junta_base = bool.and(junta, %hay_nb)
+  %junta_ok = bool.and(%junta_base, %sin_pasa)
+  (%k2, %a2, %b2, %c3, %d2, %en_sale) = gamma(%junta_ok, then = {
     %f2 = u64.add<wrap>(f0, f0)
     %conv = call gl_lee<F>(fil, %f2, 0:u64<wrap>)
     %pos = call gl_lee<F>(fil, %f2, 1:u64<wrap>)
@@ -1691,8 +1980,60 @@ where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4)
     %k0 = call gl_lee<G>(cac, %g, 0:u64<wrap>)
     %v0 = call gl_lee<G>(cac, %g, 1:u64<wrap>)
     %base = call gl_lee<G>(cac, %g, 2:u64<wrap>)
-    (%k3, %a3, %b3, %c4, %d3) = call gl_junta<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, %c, nt, %pos, %k0, %v0, %base, eps, escala, pv, kv, t1, t2, t3, t4, sk, %a1, %b1, %c2, %d1)
-    yield (%k3, %a3, %b3, %c4, %d3)
+    ; Si todos los tramos entran por `usa_fa` y `t3[pp..]` tiene espacio para `nt * hd`,
+    ; escribimos directo en `t3[pp + de * hd ..]` y evitamos `q35_copy` hacia `og` (T2).
+    %que_s = call gl_lee<P>(sitio, 22:u64<wrap>, 0:u64<wrap>)
+    %pp_s = call gl_lee<P>(sitio, 8:u64<wrap>, 0:u64<wrap>)
+    %t3_len = slice.len(t3)
+    %t3_gt = u64.gt(%t3_len, %pp_s)
+    %t3_sub = u64.sub<wrap>(%t3_len, %pp_s)
+    %t3_av = select(%t3_gt, %t3_sub, 0:u64<wrap>)
+    %cabe_t3 = u64.le(%nog, %t3_av)
+    %fa_qbit = u64.and(%que_s, 256:u64<wrap>)
+    %fa_q16 = u64.and(%que_s, 16:u64<wrap>)
+    %fa_on0 = u64.ne(%fa_qbit, 0:u64<wrap>)
+    %fa_no16 = u64.eq(%fa_q16, 0:u64<wrap>)
+    %fa_on = bool.and(%fa_on0, %fa_no16)
+    %fa_nt_ok = u64.ge(nt, 16:u64<wrap>)
+    %fa_nb_ok = u64.ge(%nb, 16:u64<wrap>)
+    %fa_nb_s = select(%fa_nb_ok, %nb, 1:u64<wrap>)
+    %fa_rem = u64.rem<wrap>(nt, %fa_nb_s)
+    %fa_r0 = u64.eq(%fa_rem, 0:u64<wrap>)
+    %fa_r16 = u64.ge(%fa_rem, 16:u64<wrap>)
+    %fa_tail_ok = bool.or(%fa_r0, %fa_r16)
+    %fa_dh_ok = u64.eq(%dh, 128:u64<wrap>)
+    %fa_hkv_pos = u64.gt(%hkv, 0:u64<wrap>)
+    %fa_hkv_s = select(%fa_hkv_pos, %hkv, 1:u64<wrap>)
+    %fa_h_rem = u64.rem<wrap>(%nh, %fa_hkv_s)
+    %fa_grp_ok = u64.eq(%fa_h_rem, 0:u64<wrap>)
+    %fa_fin = u64.add<wrap>(%pos, nt)
+    %fa_base_ok = u64.le(%base, %pos)
+    %fa_no_ovf = u64.ge(%fa_fin, %pos)
+    %fa_lmax = u64.sub<wrap>(%fa_fin, %base)
+    %fa_l_ok = u64.le(%fa_lmax, 1048576:u64<wrap>)
+    %df0 = bool.and(%cabe_t3, %fa_on)
+    %df1 = bool.and(%df0, %fa_nt_ok)
+    %df2 = bool.and(%df1, %fa_nb_ok)
+    %df3 = bool.and(%df2, %fa_tail_ok)
+    %df4 = bool.and(%df3, %fa_dh_ok)
+    %df5 = bool.and(%df4, %fa_hkv_pos)
+    %df6 = bool.and(%df5, %fa_grp_ok)
+    %df7 = bool.and(%df6, %fa_base_ok)
+    %df8 = bool.and(%df7, %fa_no_ovf)
+    %directo_fa = bool.and(%df8, %fa_l_ok)
+    (%de9, %k3, %a3, %b3, %c4, %d3, %es9) = theta_while(max = nt, init = (0:u64<wrap>, sk, %a1, %b1, %c2, %d1, %directo_fa)) |%v, (%de, %k, %a, %b, %cc, %d, %es)| {
+      %quedan = u64.sub<wrap>(nt, %de)
+      %m = u64.min(%nb, %quedan)
+      %pos_d = u64.add<wrap>(%pos, %de)
+      %isale_off = u64.mul<wrap>(%de, %hd)
+      %isale = u64.add<wrap>(%pp_s, %isale_off)
+      (%k4, %a4, %b4, %c5, %d4, %es4) = call gl_junta_tramo<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, %c, %de, %m, %pos_d, %k0, %v0, %base, %isale, %directo_fa, eps, escala, pv, kv, t1, t2, t3, t4, %k, %a, %b, %cc, %d)
+      %de1 = u64.add<wrap>(%de, %m)
+      %mas = u64.lt(%de1, nt)
+      %es5 = bool.and(%es, %es4)
+      yield (continue = %mas, next_de = %de1, next_k = %k4, next_a = %a4, next_b = %b4, next_cc = %c5, next_d = %d4, next_es = %es5)
+    }
+    yield (%k3, %a3, %b3, %c4, %d3, %es9)
   }, else = {
     %q64 = u64.and(que, 64:u64<wrap>)
     %pide = u64.ne(%q64, 0:u64<wrap>)
@@ -1716,26 +2057,48 @@ where disjoint(C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4)
       }
       yield (%k8, %a8, %b8, %c9, %d8)
     })
-    yield (%k3, %a3, %b3, %c4, %d3)
+    yield (%k3, %a3, %b3, %c4, %d3, false)
   })
   ; Lo que sale de la atención, en `t1`: así la suma puede ir a `t4`, donde sigue la otra mitad.
+  ; Si `en_sale` es cierto, la salida está en `t3[pp..]` y se lee directo sin pasar por `og` (t2).
   %o1 = slice.sub(t1, 0:u64<wrap>, %nd)
-  (%a5, %d5, %b5) = call gl_producto<T2, Q, S, Z, T1, T4>(que, %og, pq, ps, pz, %qou, %o1, %hd, %dim, t4, %pe4, %a2, %d2) lend(%b2)
+  (%a5, %d5, %b5, %c5) = gamma(%en_sale, then = {
+    %pp_o = call gl_lee<P>(sitio, 8:u64<wrap>, 0:u64<wrap>)
+    %sale_o = slice.sub(t3, %pp_o, %nog)
+    (%a5t, %d5t, %c5t) = call gl_producto<T3, Q, S, Z, T1, T4>(que, %sale_o, pq, ps, pz, %qou, %o1, %hd, %dim, t4, %pe4, %a2, %d2) lend(%c3)
+    yield (%a5t, %d5t, %b2, %c5t)
+  }, else = {
+    (%a5e, %d5e, %b5e) = call gl_producto<T2, Q, S, Z, T1, T4>(que, %og, pq, ps, pz, %qou, %o1, %hd, %dim, t4, %pe4, %a2, %d2) lend(%b2)
+    yield (%a5e, %d5e, %b5e, %c3)
+  })
   (%b6, %d7, %h2b, %a6) = call gl_anade<H, T1, T2, V, T4>(%une, %hh, %o1, t2, pv, %vpa, %h2, %dim, eps2, eps, %b5, %d5) lend(%h1, %a5)
 
   (%a11, %b10, %c9, %d10) = gamma(%une, then = {
-    (%b8, %c8, %a9, %d8) = call gl_norma_producto<T4, T2, V, T3, Q, S, Z, T1>(que, true, %h2, t2, pv, %vn2, %x, pq, ps, pz, %qgu, %gu, %dim, %ff2, eps, %b6, %c3, %a6) lend(%d7)
+    (%b8, %c8, %a9, %d8) = call gl_norma_producto<T4, T2, V, T3, Q, S, Z, T1>(que, true, %h2, t2, pv, %vn2, %x, pq, ps, pz, %qgu, %gu, %dim, %ff2, eps, %b6, %c5, %a6) lend(%d7)
     (%b9, %d9, %a10) = call gl_swiglu_producto<T1, T2, Q, S, Z, T4>(que, %gu, %act, pq, ps, pz, %qdo, %o2, %ff, %dim, %b8, %d8) lend(%a9)
     yield (%a10, %b9, %c8, %d9)
   }, else = {
-    (%b8, %c8, %d8) = call gl_norma<T4, T2, V, T3>(%h2, t2, pv, %vn2, %x, %dim, eps, %b6, %c3) lend(%d7)
+    (%b8, %c8, %d8) = call gl_norma<T4, T2, V, T3>(%h2, t2, pv, %vn2, %x, %dim, eps, %b6, %c5) lend(%d7)
     (%a9, %d9, %c9) = call gl_producto<T3, Q, S, Z, T1, T4>(que, %x, pq, ps, pz, %qgu, %gu, %dim, %ff2, t4, %pe4, %a6, %d8) lend(%c8)
     (%b9, %a10) = call llm_swiglu_filas<T1, T2>(%gu, %act, %ff, %b8) lend(%a9)
     (%d10, %a11, %b10) = call gl_producto<T2, Q, S, Z, T4, T1>(que, %act, pq, ps, pz, %qdo, %o2, %ff, %dim, t1, %pe1, %d9, %a10) lend(%b9)
     yield (%a11, %b10, %c9, %d10)
   })
-  (%b11, %h3, %d12) = call gl_anade<T4, T4, T2, V, H>(%une, %h2, %o2, t2, pv, %vpf, %hh, %dim, eps2, eps, %b10, %h2b) lend(%d10)
-  return (%k2, %h3, %a11, %b11, %c9, %d12)
+  (%b11, %h3, %o3, %d12) = gamma(con_tap, then = {
+    (%b11c, %h3c, %o3c, %d12c) = gamma(%une, then = {
+      (%b11u, %h3u, %d12u) = call gl_anade<T4, T4, T2, V, H>(true, %h2, %o2, t2, pv, %vpf, %hh, %dim, eps2, eps, %b10, %h2b) lend(%d10)
+      (%o3u, %h3uc) = call q35_copy<H, D>(%hh, tap, sd) lend(%h3u)
+      yield (%b11u, %h3uc, %o3u, %d12u)
+    }, else = {
+      (%b11t, %h3t, %o3t, %d12t) = call gl_norma_suma_tap<T4, T4, T2, V, H, D>(%h2, %o2, t2, pv, %vpf, %hh, tap, %dim, eps2, %b10, %h2b, sd) lend(%d10)
+      yield (%b11t, %h3t, %o3t, %d12t)
+    })
+    yield (%b11c, %h3c, %o3c, %d12c)
+  }, else = {
+    (%b11e, %h3e, %d12e) = call gl_anade<T4, T4, T2, V, H>(%une, %h2, %o2, t2, pv, %vpf, %hh, %dim, eps2, eps, %b10, %h2b) lend(%d10)
+    yield (%b11e, %h3e, sd, %d12e)
+  })
+  return (%k2, %h3, %a11, %b11, %c9, %d12, %o3)
 }
 
 ; Una pasada de `nt` filas. `nj` de ellas, las de `con`, piden sus logits, que quedan seguidos en
@@ -1798,38 +2161,60 @@ where disjoint(C, P, F, G, O, I, Q, S, Z, V, E, A, B, K, H, T1, T2, T3, T4, D, L
   %menos = u64.sub<wrap>(%capas, 1:u64<wrap>)
   %enteras = select(%ultima, %menos, %capas)
   (%k4, %h4, %a4, %e4, %g4, %d4, %o4) = theta_while(max = %enteras, init = (sk, %h1, s1, %e2, %e3, s4, sd)) |%l, (%k, %hs, %a, %b, %cc, %d, %o)| {
-    %hay = u64.ne(%l, 0:u64<wrap>)
-    (%k5, %h5, %a5, %b5, %c5, %d5) = call gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(%tensor, cfg, sitio, fil, cac, %l, nt, 0:u64<wrap>, %junta, %hay, eps, eps2, escala, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %k, %hs, %a, %b, %cc, %d)
-    (%h6, %o6) = theta_while(max = %nmira, init = (%h5, %o)) |%j, (%hh1, %oo1)| {
-      %cual = cast<u64<wrap>>(mira[%j])
-      %si = u64.eq(%cual, %l)
-      (%h7, %o7) = gamma(%si, then = {
-        %ie = u64.mul<wrap>(%j, %nd)
-        %sale = slice.sub(est, %ie, %nd)
-        (%o8, %h8) = call q35_copy<H, D>(%hh, %sale, %oo1) lend(%hh1)
-        yield (%h8, %o8)
-      }, else = {
-        yield (%hh1, %oo1)
-      })
-      yield (continue = true, next_hh1 = %h7, next_oo1 = %o7)
+    ; Busca la primera posición de `l` en `mira` para fundir su escritura en `est` dentro de `gl_capa`.
+    (%tap_hit, %tap_idx, %tap_dup) = theta_while(max = %nmira, init = (false, 0:u64<wrap>, false)) |%jt, (%hit, %idx, %dup)| {
+      %cual_t = cast<u64<wrap>>(mira[%jt])
+      %eq_t = u64.eq(%cual_t, %l)
+      %no_hit = bool.not(%hit)
+      %first = bool.and(%eq_t, %no_hit)
+      %second = bool.and(%eq_t, %hit)
+      %hit1 = bool.or(%hit, %eq_t)
+      %idx1 = select(%first, %jt, %idx)
+      %dup1 = bool.or(%dup, %second)
+      yield (continue = true, next_hit = %hit1, next_idx = %idx1, next_dup = %dup1)
     }
+    %hay = u64.ne(%l, 0:u64<wrap>)
+    %tap_off0 = u64.mul<wrap>(%tap_idx, %nd)
+    %tap_off = select(%tap_hit, %tap_off0, 0:u64<wrap>)
+    %tap_len = select(%tap_hit, %nd, 0:u64<wrap>)
+    %tap = slice.sub(est, %tap_off, %tap_len)
+    (%k5, %h5, %a5, %b5, %c5, %d5, %o5) = call gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4, D>(%tensor, cfg, sitio, fil, cac, %l, nt, 0:u64<wrap>, %junta, %hay, %tap_hit, eps, eps2, escala, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %tap, %k, %hs, %a, %b, %cc, %d, %o)
+    (%h6, %o6) = gamma(%tap_dup, then = {
+      (%h7, %o7) = theta_while(max = %nmira, init = (%h5, %o5)) |%j, (%hh1, %oo1)| {
+        %cual = cast<u64<wrap>>(mira[%j])
+        %si_eq = u64.eq(%cual, %l)
+        %si_gt = u64.gt(%j, %tap_idx)
+        %si = bool.and(%si_eq, %si_gt)
+        (%h8, %o8) = gamma(%si, then = {
+          %ie = u64.mul<wrap>(%j, %nd)
+          %sale = slice.sub(est, %ie, %nd)
+          (%o9, %h9) = call q35_copy<H, D>(%hh, %sale, %oo1) lend(%hh1)
+          yield (%h9, %o9)
+        }, else = {
+          yield (%hh1, %oo1)
+        })
+        yield (continue = true, next_hh1 = %h8, next_oo1 = %o8)
+      }
+      yield (%h7, %o7)
+    }, else = {
+      yield (%h5, %o5)
+    })
     yield (continue = true, next_k = %k5, next_hs = %h6, next_a = %a5, next_b = %b5, next_cc = %c5, next_d = %d5, next_o = %o6)
   }
 
   ; La última capa: de las filas que no piden logits solo hacen falta sus claves y sus valores.
   %pide = u64.ne(nj, 0:u64<wrap>)
-  (%k9, %h9, %a9, %e9, %g9, %d9) = gamma(%ultima, then = {
+  (%k9, %h9, %a9, %e9, %g9, %d9, %o9, %iult) = gamma(%ultima, then = {
     %hay = u64.ne(%menos, 0:u64<wrap>)
     (%k5, %h5, %a5, %b5, %c5, %d5) = call gl_claves<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(%tensor, cfg, sitio, fil, cac, %menos, nt, %hay, eps, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %k4, %h4, %a4, %e4, %g4, %d4)
-    (%k8, %h8, %a8, %b8, %c8, %d8) = gamma(%pide, then = {
-      ; Las que siguen, juntas y al principio.
+    (%k8, %h8, %a8, %b8, %c8, %d8, %o8, %iu) = gamma(%pide, then = {
+      ; Si las filas pedidas ya van seguidas en `h` (aunque no empiecen en 0), la última capa las
+      ; lee y escribe ahí mismo y se evita la ida y vuelta `h -> t4 -> h`.
       %n0 = call gl_seguidas<O>(con, 0:u64<wrap>, nj)
       %i0 = cast<u64<wrap>>(con[0:u64<wrap>])
       %e0 = u64.eq(%n0, nj)
-      %z0 = u64.eq(%i0, 0:u64<wrap>)
-      %ya = bool.and(%e0, %z0)
-      (%h6, %d6) = gamma(%ya, then = {
-        yield (%h5, %d5)
+      (%h6, %d6, %iu0) = gamma(%e0, then = {
+        yield (%h5, %d5, %i0)
       }, else = {
         (%j7, %h7, %d7) = theta_while(max = nj, init = (0:u64<wrap>, %h5, %d5)) |%v, (%j, %hs, %d)| {
           %n = call gl_seguidas<O>(con, %j, nj)
@@ -1848,25 +2233,29 @@ where disjoint(C, P, F, G, O, I, Q, S, Z, V, E, A, B, K, H, T1, T2, T3, T4, D, L
         %x2 = slice.sub(t4, 0:u64<wrap>, %cj)
         %y2 = slice.sub(h, 0:u64<wrap>, %cj)
         (%h7b, %d7b) = call q35_copy<T4, H>(%x2, %y2, %h7) lend(%d7)
-        yield (%h7b, %d7b)
+        yield (%h7b, %d7b, 0:u64<wrap>)
       })
-      (%k7, %h7, %a7, %b7, %c7, %d7) = call gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(%tensor, cfg, sitio, fil, cac, %menos, nj, nt, false, false, eps, eps2, escala, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %k5, %h6, %a5, %b5, %c5, %d6)
-      yield (%k7, %h7, %a7, %b7, %c7, %d7)
+      %cj0 = u64.mul<wrap>(nj, %dim)
+      %db0 = u64.mul<wrap>(%iu0, %dim)
+      %hsub = slice.sub(h, %db0, %cj0)
+      %no_tap = slice.sub(est, 0:u64<wrap>, 0:u64<wrap>)
+      (%k7, %h7, %a7, %b7, %c7, %d7, %o7) = call gl_capa<C, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4, D>(%tensor, cfg, sitio, fil, cac, %menos, nj, nt, false, false, false, eps, eps2, escala, pq, ps, pz, pv, kv, %hsub, t1, t2, t3, t4, %no_tap, %k5, %h6, %a5, %b5, %c5, %d6, %o4)
+      yield (%k7, %h7, %a7, %b7, %c7, %d7, %o7, %iu0)
     }, else = {
-      yield (%k5, %h5, %a5, %b5, %c5, %d5)
+      yield (%k5, %h5, %a5, %b5, %c5, %d5, %o4, 0:u64<wrap>)
     })
-    yield (%k8, %h8, %a8, %b8, %c8, %d8)
+    yield (%k8, %h8, %a8, %b8, %c8, %d8, %o8, %iu)
   }, else = {
-    yield (%k4, %h4, %a4, %e4, %g4, %d4)
+    yield (%k4, %h4, %a4, %e4, %g4, %d4, %o4, 0:u64<wrap>)
   })
 
   (%h12, %e12, %g12, %d12, %l12, %m12) = gamma(%pide, then = {
-    ; Con la última capa solo para ellas, ya van seguidas desde el principio.
+    ; Con la última capa solo para ellas, ya van seguidas desde `%iult`.
     (%j11, %h11, %b11, %c11) = theta_while(max = nj, init = (0:u64<wrap>, %h9, %e9, %g9)) |%v, (%j, %hs, %b, %cc)| {
       %n1 = call gl_seguidas<O>(con, %j, nj)
       %i1 = cast<u64<wrap>>(con[%j])
       %n = select(%ultima, nj, %n1)
-      %i = select(%ultima, 0:u64<wrap>, %i1)
+      %i = select(%ultima, %iult, %i1)
       %de = u64.mul<wrap>(%i, %dim)
       %en = u64.mul<wrap>(%j, %dim)
       %cu = u64.mul<wrap>(%n, %dim)
@@ -1898,7 +2287,7 @@ where disjoint(C, P, F, G, O, I, Q, S, Z, V, E, A, B, K, H, T1, T2, T3, T4, D, L
   }, else = {
     yield (%h9, %e9, %g9, %d9, sl, sm)
   })
-  return (%k9, %h12, %a9, %e12, %g12, %d12, %o4, %l12, %m12)
+  return (%k9, %h12, %a9, %e12, %g12, %d12, %o9, %l12, %m12)
 }
 
 schedule gl_teselas { mma(auto) }

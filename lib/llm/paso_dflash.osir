@@ -159,6 +159,17 @@ where disjoint(C, P)
   return (%s15)
 }
 
+; ¿Es la GPU de un Mac? Allí va `llm_linear_bf16_m` en los productos bf16 con al menos cinco filas de entrada.
+fn df_en_apple<>() -> (si: bool)
+{
+  %si = variant(when env.gpu_unified == 1:u64<wrap> => {
+    yield true
+  }, else => {
+    yield false
+  } | select = once)
+  return (%si)
+}
+
 ; y = x·Wᵀ, con x de (filas, k), y de (filas, n) y W de n × k, Q4F o bf16. Lo demás, como `gl_producto`: en bf16, con el bit 16 de
 ; `que`, cada producto a menos de 2^-15 de su valor (`llm_linear_bf16_aprox`), y no usa `t`.
 fn df_lineal<X, Q, S, Z, W, Y, T>(
@@ -186,7 +197,48 @@ where disjoint(X, Y, T), disjoint(Q, Y), disjoint(S, Y), disjoint(Z, Y), disjoin
       %s3 = call llm_linear_bf16_aprox<X, W, Y>(x, %w, y, k, n, sy)
       yield (%s3)
     }, else = {
-      %s3 = call llm_linear_bf16<X, W, Y>(x, %w, y, k, n, sy)
+      %apple = call df_en_apple<>()
+      %lx = slice.len(x)
+      %lw = slice.len(%w)
+      %ly = slice.len(y)
+      %k_ok = u64.le(k, 4294967295:u64<wrap>)
+      %n_ok = u64.le(n, 4294967295:u64<wrap>)
+      %x_ok = u64.le(%lx, 4294967295:u64<wrap>)
+      %w_ok = u64.le(%lw, 4294967295:u64<wrap>)
+      %y_ok = u64.le(%ly, 4294967295:u64<wrap>)
+      %kn_ok = bool.and(%k_ok, %n_ok)
+      %xw_ok = bool.and(%x_ok, %w_ok)
+      %buf_ok = bool.and(%xw_ok, %y_ok)
+      %dim_ok = bool.and(%kn_ok, %buf_ok)
+      %k_nz = u64.ne(k, 0:u64<wrap>)
+      %n_nz = u64.ne(n, 0:u64<wrap>)
+      %nz_ok = bool.and(%k_nz, %n_nz)
+      %dim_nz_ok = bool.and(%dim_ok, %nz_ok)
+      %pre_ok = bool.and(%apple, %dim_nz_ok)
+      %usa_m = gamma(%pre_ok, then = {
+        %x_filas = u64.div<wrap>(%lx, k)
+        %muchas = u64.ge(%x_filas, 5:u64<wrap>)
+        %y_vacio = u64.eq(%ly, 0:u64<wrap>)
+        %xb_ok = gamma(%y_vacio, then = {
+          yield true
+        }, else = {
+          %ly1 = u64.sub<wrap>(%ly, 1:u64<wrap>)
+          %t_max = u64.div<wrap>(%ly1, n)
+          %fits = u64.lt(%t_max, %x_filas)
+          yield %fits
+        })
+        %ok_m = bool.and(%muchas, %xb_ok)
+        yield %ok_m
+      }, else = {
+        yield false
+      })
+      %s3 = gamma(%usa_m, then = {
+        %s4 = call llm_linear_bf16_m<X, W, Y>(x, %w, y, k, n, sy)
+        yield (%s4)
+      }, else = {
+        %s4 = call llm_linear_bf16<X, W, Y>(x, %w, y, k, n, sy)
+        yield (%s4)
+      })
       yield (%s3)
     })
     yield (%s2, st0)
@@ -220,16 +272,84 @@ where disjoint(C, Y), disjoint(X, Y), disjoint(V, Y), disjoint(D, Y)
   %od = u64.mul<wrap>(cual, %md)
   %nt = u64.mul<wrap>(tr, %nd)
   %ld = u64.sub<wrap>(%nt, %od)
-  %s1 = theta_while(max = n, init = sy) |%c, %s| {
-    %i = u64.mul<wrap>(%c, %cu)
-    %j0 = u64.mul<wrap>(%c, %nt)
-    %j = u64.add<wrap>(%j0, %od)
-    %xc = slice.sub(x, %i, %cu)
-    %yc = slice.sub(y, %i, %cu)
-    %dc = slice.sub(din, %j, %ld)
-    %s2 = call llm_bloque_conv<X, V, D, Y>(%xc, %base, %dc, %yc, %dim, %nu, %gr, %nd, %s)
-    yield (continue = true, next_acc = %s2)
-  }
+  %n_multi = u64.gt(n, 1:u64<wrap>)
+  %cual_ok = u64.le(cual, 1:u64<wrap>)
+  %nx = u64.mul<wrap>(n, %cu)
+  %ldin = slice.len(din)
+  %d_nz = u64.ne(%dim, 0:u64<wrap>)
+  %tr_nz = u64.ne(tr, 0:u64<wrap>)
+  %g_nz = u64.ne(%gr, 0:u64<wrap>)
+  %dt_nz = bool.and(%d_nz, %tr_nz)
+  %nz_ok = bool.and(%dt_nz, %g_nz)
+  %n_ok = u64.le(n, 4294967295:u64<wrap>)
+  %din_ok = u64.le(%ldin, 4294967295:u64<wrap>)
+  %d_ok = u64.le(%dim, 4294967295:u64<wrap>)
+  %tr_ok = u64.le(tr, 4294967295:u64<wrap>)
+  %nu_ok = u64.le(%nu, 4294967295:u64<wrap>)
+  %g_ok = u64.le(%gr, 4294967295:u64<wrap>)
+  %nd_ok = u64.le(%nd, 4294967295:u64<wrap>)
+  %nc_ok = bool.and(%n_multi, %cual_ok)
+  %lim0_ok = bool.and(%n_ok, %din_ok)
+  %p0_ok = bool.and(%d_ok, %tr_ok)
+  %p1_ok = bool.and(%nu_ok, %g_ok)
+  %p2_ok = bool.and(%p1_ok, %nd_ok)
+  %p_ok = bool.and(%p0_ok, %p2_ok)
+  %ok0 = bool.and(%nc_ok, %nz_ok)
+  %ok1 = bool.and(%lim0_ok, %p_ok)
+  %pre_ok = bool.and(%ok0, %ok1)
+  %usa_n = gamma(%pre_ok, then = {
+    %d_lim = u64.div<wrap>(4294967295:u64<wrap>, %dim)
+    %tr_d_ok = u64.le(tr, %d_lim)
+    %nu_d_ok = u64.le(%nu, %d_lim)
+    %d_mul_ok = bool.and(%tr_d_ok, %nu_d_ok)
+    %res0 = gamma(%d_mul_ok, then = {
+      %n_cu_lim = u64.div<wrap>(4294967295:u64<wrap>, %cu)
+      %n_cu_ok = u64.le(n, %n_cu_lim)
+      %nd_nz = u64.ne(%nd, 0:u64<wrap>)
+      %nd_mul_ok = gamma(%nd_nz, then = {
+        %nd_lim = u64.div<wrap>(4294967295:u64<wrap>, %nd)
+        %tr_nd_ok = u64.le(tr, %nd_lim)
+        %nt_ok = gamma(%tr_nd_ok, then = {
+          %n_nt_lim = u64.div<wrap>(4294967295:u64<wrap>, %nt)
+          %n_nt_ok = u64.le(n, %n_nt_lim)
+          %n_din_lim = u64.div<wrap>(%ldin, %nt)
+          %n_din_ok = u64.le(n, %n_din_lim)
+          %r_nt = bool.and(%n_nt_ok, %n_din_ok)
+          yield %r_nt
+        }, else = {
+          yield false
+        })
+        yield %nt_ok
+      }, else = {
+        yield true
+      })
+      %r_all = bool.and(%n_cu_ok, %nd_mul_ok)
+      yield %r_all
+    }, else = {
+      yield false
+    })
+    yield %res0
+  }, else = {
+    yield false
+  })
+  %s1 = gamma(%usa_n, then = {
+    %xa = slice.sub(x, 0:u64<wrap>, %nx)
+    %ya = slice.sub(y, 0:u64<wrap>, %nx)
+    %s2 = call llm_bloque_conv_n<X, V, D, Y>(%xa, %base, din, %ya, %dim, %nu, %gr, %nd, tr, %od, sy)
+    yield %s2
+  }, else = {
+    %s2 = theta_while(max = n, init = sy) |%c, %s| {
+      %i = u64.mul<wrap>(%c, %cu)
+      %j0 = u64.mul<wrap>(%c, %nt)
+      %j = u64.add<wrap>(%j0, %od)
+      %xc = slice.sub(x, %i, %cu)
+      %yc = slice.sub(y, %i, %cu)
+      %dc = slice.sub(din, %j, %ld)
+      %s3 = call llm_bloque_conv<X, V, D, Y>(%xc, %base, %dc, %yc, %dim, %nu, %gr, %nd, %s)
+      yield (continue = true, next_acc = %s3)
+    }
+    yield %s2
+  })
   return (%s1)
 }
 
@@ -310,24 +430,109 @@ where disjoint(C, P, U, G, Q, S, Z, W, V, K, H, T1, T2, T3, T4)
   %a = slice.sub(t3, %pa, %nq)
   %y = slice.sub(t4, 0:u64<wrap>, %nd)
 
+  ; Si `q` y `kv` son del mismo tipo, van contiguas y alineadas en los pesos, y caben juntas en
+  ; `t1[%pqq..%pgu)` y `t3[%pnq..%pa)`, una sola proyección `q+kv` y una sola pasada `q35_row_inv`.
+  %q_bf = u64.shr<wrap>(%mq, 63:u64<wrap>)
+  %kv_bf = u64.shr<wrap>(%mkv, 63:u64<wrap>)
+  %mismo_tipo = u64.eq(%q_bf, %kv_bf)
+  %es_bf = u64.ne(%q_bf, 0:u64<wrap>)
+  %nq_el = u64.mul<wrap>(%hd, %dim)
+  %q_paso_q4 = u64.shr<wrap>(%nq_el, 3:u64<wrap>)
+  %q_paso = select(%es_bf, %nq_el, %q_paso_q4)
+  %q_fin = u64.add<wrap>(%mq, %q_paso)
+  %q_fin_no_ov = u64.ge(%q_fin, %mq)
+  %q_sig = u64.eq(%mkv, %q_fin)
+  %q_al_el = u64.and(%nq_el, 255:u64<wrap>)
+  %q_al_off = u64.and(%mq, 31:u64<wrap>)
+  %q_al_or = u64.or(%q_al_el, %q_al_off)
+  %q_al_q4 = u64.eq(%q_al_or, 0:u64<wrap>)
+  %q_al_ok = select(%es_bf, true, %q_al_q4)
+  %nq_el_ok = u64.lt(%nq_el, 9223372036854775808:u64<wrap>)
+  %q_lim_bf = u64.sub<wrap>(9223372036854775807:u64<wrap>, %nq_el)
+  %q_d = u64.and(%mq, 9223372036854775807:u64<wrap>)
+  %q_ov_bf = u64.le(%q_d, %q_lim_bf)
+  %q_ov_ok0 = bool.and(%nq_el_ok, %q_ov_bf)
+  %q_no_ov = select(%es_bf, %q_ov_ok0, %q_fin_no_ov)
+  %qkv_w = u64.add<wrap>(%hd, %kd2)
+  %qkv_no_ov = u64.ge(%qkv_w, %hd)
+  %nqkv = u64.mul<wrap>(%t, %qkv_w)
+  %porf_qkv = u64.add<wrap>(%nh, %hkv2)
+  %porf_no_ov = u64.ge(%porf_qkv, %nh)
+  %nnqkv = u64.mul<wrap>(%t, %porf_qkv)
+  %t_pos = u64.gt(%t, 0:u64<wrap>)
+  %t_safe = select(%t_pos, %t, 1:u64<wrap>)
+  %t1_ord = u64.ge(%pgu, %pqq)
+  %t1_hueco = u64.sub<wrap>(%pgu, %pqq)
+  %t1_lim = u64.div<wrap>(%t1_hueco, %t_safe)
+  %t1_fit = u64.le(%qkv_w, %t1_lim)
+  %t1_ok0 = bool.and(%t1_ord, %qkv_no_ov)
+  %cabe_t1 = bool.and(%t1_ok0, %t1_fit)
+  %t3_ord = u64.ge(%pa, %pnq)
+  %t3_hueco = u64.sub<wrap>(%pa, %pnq)
+  %t3_lim = u64.div<wrap>(%t3_hueco, %t_safe)
+  %t3_fit = u64.le(%porf_qkv, %t3_lim)
+  %t3_ok0 = bool.and(%t3_ord, %porf_no_ov)
+  %cabe_t3 = bool.and(%t3_ok0, %t3_fit)
+  %fq0 = bool.and(%mismo_tipo, %q_sig)
+  %fq1 = bool.and(%fq0, %q_al_ok)
+  %fq2 = bool.and(%fq1, %q_no_ov)
+  %fq3 = bool.and(%fq2, %cabe_t1)
+  %fq4 = bool.and(%fq3, %cabe_t3)
+  %fusion_qkv = bool.and(%fq4, %t_pos)
+
   (%b1, %c1, %h1) = call gl_norma<H, T2, V, T3>(%hh, t2, pv, %vn1, %x, %dim, eps, s2, s3) lend(sh)
   (%a2, %b2, %c2, %d2) = gamma(%v2, then = {
     (%a3, %d3, %c3) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mpa, %din, %dim, %ndi, t4, %pe4, s1, s4) lend(%c1)
     (%b3, %c4, %a4) = call df_conv<C, T3, V, T1, T2>(cfg, n, tr, 0:u64<wrap>, %vba, %x, pv, %din, %x2, %b1) lend(%c3, %a3)
-    (%a5, %d4, %b4) = call df_lineal<T2, Q, S, Z, W, T1, T4>(que, %x2, pq, ps, pz, pw, %mq, %q, %dim, %hd, t4, %pe4, %a4, %d3) lend(%b3)
-    (%a6, %d5, %b5) = call df_lineal<T2, Q, S, Z, W, T1, T4>(que, %x2, pq, ps, pz, pw, %mkv, %xkv, %dim, %kd2, t4, %pe4, %a5, %d4) lend(%b4)
-    yield (%a6, %b5, %c4, %d5)
+    (%a5, %d4, %b4) = gamma(%fusion_qkv, then = {
+      %qkv_b = slice.sub(t1, %pqq, %nqkv)
+      (%af, %df, %bf) = call df_lineal<T2, Q, S, Z, W, T1, T4>(que, %x2, pq, ps, pz, pw, %mq, %qkv_b, %dim, %qkv_w, t4, %pe4, %a4, %d3) lend(%b3)
+      yield (%af, %df, %bf)
+    }, else = {
+      (%aq, %dq, %bq) = call df_lineal<T2, Q, S, Z, W, T1, T4>(que, %x2, pq, ps, pz, pw, %mq, %q, %dim, %hd, t4, %pe4, %a4, %d3) lend(%b3)
+      (%ak, %dk, %bk) = call df_lineal<T2, Q, S, Z, W, T1, T4>(que, %x2, pq, ps, pz, pw, %mkv, %xkv, %dim, %kd2, t4, %pe4, %aq, %dq) lend(%bq)
+      yield (%ak, %dk, %bk)
+    })
+    yield (%a5, %b4, %c4, %d4)
   }, else = {
-    (%a5, %d3, %c3) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mq, %q, %dim, %hd, t4, %pe4, s1, s4) lend(%c1)
-    (%a6, %d4, %c4) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mkv, %xkv, %dim, %kd2, t4, %pe4, %a5, %d3) lend(%c3)
-    yield (%a6, %b1, %c4, %d4)
+    (%a5, %d4, %c4) = gamma(%fusion_qkv, then = {
+      %qkv_b = slice.sub(t1, %pqq, %nqkv)
+      (%af, %df, %cf) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mq, %qkv_b, %dim, %qkv_w, t4, %pe4, s1, s4) lend(%c1)
+      yield (%af, %df, %cf)
+    }, else = {
+      (%aq, %dq, %cq) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mq, %q, %dim, %hd, t4, %pe4, s1, s4) lend(%c1)
+      (%ak, %dk, %ck) = call df_lineal<T3, Q, S, Z, W, T1, T4>(que, %x, pq, ps, pz, pw, %mkv, %xkv, %dim, %kd2, t4, %pe4, %aq, %dq) lend(%cq)
+      yield (%ak, %dk, %ck)
+    })
+    yield (%a5, %b1, %c4, %d4)
   })
-  (%c5, %a7) = call q35_row_inv<T1, T3>(%q, %inq, %dh, %dh, %dhf, eps, %c2) lend(%a2)
-  (%c6, %a8) = call q35_row_inv<T1, T3>(%xkv, %ink, %dh, %dh, %dhf, eps, %c5) lend(%a7)
+  (%c6, %a8) = gamma(%fusion_qkv, then = {
+    %qkv_b = slice.sub(t1, %pqq, %nqkv)
+    %in_qkv = slice.sub(t3, %pnq, %nnqkv)
+    (%cf, %af) = call q35_row_inv<T1, T3>(%qkv_b, %in_qkv, %dh, %dh, %dhf, eps, %c2) lend(%a2)
+    yield (%cf, %af)
+  }, else = {
+    (%c5, %a7) = call q35_row_inv<T1, T3>(%q, %inq, %dh, %dh, %dhf, eps, %c2) lend(%a2)
+    (%ck, %ak) = call q35_row_inv<T1, T3>(%xkv, %ink, %dh, %dh, %dhf, eps, %c5) lend(%a7)
+    yield (%ck, %ak)
+  })
+  %an_q = select(%fusion_qkv, %qkv_w, %hd)
+  %an_kv = select(%fusion_qkv, %qkv_w, %kd2)
   %lq = u64.mul<wrap>(tr, %hd)
-  %lk = u64.mul<wrap>(tr, %kd2)
-  %lnq = u64.mul<wrap>(tr, %nh)
-  %lnk = u64.mul<wrap>(tr, %hkv2)
+  %lq_s = u64.mul<wrap>(tr, %an_q)
+  %lk = u64.mul<wrap>(tr, %an_kv)
+  %lk_sub = select(%fusion_qkv, %hd, 0:u64<wrap>)
+  %pkv_b = select(%fusion_qkv, %pqq, %pkv)
+  %pkv_d = u64.add<wrap>(%pkv_b, %lk_sub)
+  %lk_len = u64.sub<wrap>(%lk, %lk_sub)
+  %pf_q = select(%fusion_qkv, %porf_qkv, %nh)
+  %pf_kv = select(%fusion_qkv, %porf_qkv, %hkv2)
+  %lnq = u64.mul<wrap>(tr, %pf_q)
+  %lnk = u64.mul<wrap>(tr, %pf_kv)
+  %ln_sub = select(%fusion_qkv, %nh, 0:u64<wrap>)
+  %pnk_b = select(%fusion_qkv, %pnq, %pnk)
+  %pnk_d = u64.add<wrap>(%pnk_b, %ln_sub)
+  %ln_len = u64.sub<wrap>(%lnk, %ln_sub)
   (%k9, %a9, %b9, %c9, %d9) = theta_while(max = n, init = (sk, %a8, %b2, %c6, %d2)) |%i, (%k, %as, %bs, %cs, %ds)| {
     %pos = call gl_lee<U>(ctx, %i, 0:u64<wrap>)
     %g0 = u64.mul<wrap>(%i, %capas)
@@ -336,19 +541,22 @@ where disjoint(C, P, U, G, Q, S, Z, W, V, K, H, T1, T2, T3, T4)
     %k0 = call gl_lee<G>(cac, %g, 0:u64<wrap>)
     %v0 = call gl_lee<G>(cac, %g, 1:u64<wrap>)
     %base = call gl_lee<G>(cac, %g, 2:u64<wrap>)
-    %ik = u64.mul<wrap>(%i, %lk)
+    %ik0 = u64.mul<wrap>(%i, %lk)
+    %ik = u64.add<wrap>(%pkv_d, %ik0)
     %ink0 = u64.mul<wrap>(%i, %lnk)
-    %xk = slice.sub(%xkv, %ik, %lk)
-    %rk = slice.sub(%ink, %ink0, %lnk)
-    (%k1, %as1, %cs1) = call gl_guarda<C, T1, T3, V, K>(cfg, %c, tr, %pos, %k0, %v0, %kd2, %xk, %rk, pv, kv, %k) lend(%as, %cs)
-    %oq = u64.mul<wrap>(%i, %lq)
+    %ink1 = u64.add<wrap>(%pnk_d, %ink0)
+    %xk = slice.sub(t1, %ik, %lk_len)
+    %rk = slice.sub(t3, %ink1, %ln_len)
+    (%k1, %as1, %cs1) = call gl_guarda<C, T1, T3, V, K>(cfg, %c, tr, %pos, %k0, %v0, %an_kv, %xk, %rk, pv, kv, %k) lend(%as, %cs)
+    %oq = u64.mul<wrap>(%i, %lq_s)
+    %oo = u64.mul<wrap>(%i, %lq)
     %ix = u64.add<wrap>(%pqq, %oq)
-    %isa = u64.add<wrap>(%pa, %oq)
+    %isa = u64.add<wrap>(%pa, %oo)
     %or = u64.mul<wrap>(%i, %lnq)
     %ir = u64.add<wrap>(%pnq, %or)
     %i1 = u64.add<wrap>(%i, 1:u64<wrap>)
     %via = u64.shl<wrap>(%i1, 4:u64<wrap>)
-    (%as2, %bs2, %cs2, %ds2, %k2) = call gl_atiende<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, %c, %via, tr, %pos, %k0, %v0, %base, %hd, %ix, %ir, %isa, %causal, %pasa, escala, pv, kv, t1, t2, t3, t4, %as1, %bs, %cs1, %ds) lend(%k1)
+    (%as2, %bs2, %cs2, %ds2, %k2) = call gl_atiende<C, P, V, K, T1, T2, T3, T4>(cfg, sitio, %c, %via, tr, %pos, %k0, %v0, %base, %an_q, %ix, %ir, %isa, %causal, %pasa, escala, pv, kv, t1, t2, t3, t4, %as1, %bs, %cs1, %ds) lend(%k1)
     yield (continue = true, next_k = %k2, next_as = %as2, next_bs = %bs2, next_cs = %cs2, next_ds = %ds2)
   }
   (%d10, %a10, %c10) = call df_lineal<T3, Q, S, Z, W, T4, T1>(que, %a, pq, ps, pz, pw, %mo, %y, %hd, %dim, t1, %pe1, %d9, %a9) lend(%c9)

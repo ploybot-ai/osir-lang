@@ -56,13 +56,64 @@ fn el_penaliza<W, I>(w: slice<W, mut, f64<ieee754>>, vis: slice<I, shr, u32<wrap
 where disjoint(W, I)
 {
   %n = slice.len(vis)
-  %s1 = theta_while(max = %n, init = sw) |%k, %s| {
-    %t = cast<u64<wrap>>(vis[%k])
-    (%a, %s2) = load<W>(w, %t, %s)
-    %b = f64.sub<ieee754>(%a, pres)
-    %s3 = store<W>(w, %t, %b, %s2)
-    yield (continue = true, next_acc = %s3)
-  }
+  %hay = u64.gt(%n, 0:u64<wrap>)
+  %con = f64.ne(pres, 0.0:f64<ieee754>)
+  %haz = bool.and(%hay, %con)
+  %s1 = gamma(%haz, then = {
+    %s0 = theta_while(max = %n, init = sw) |%k, %s| {
+      %t = cast<u64<wrap>>(vis[%k])
+      (%a, %s2) = load<W>(w, %t, %s)
+      %b = f64.sub<ieee754>(%a, pres)
+      %s3 = store<W>(w, %t, %b, %s2)
+      yield (continue = true, next_acc = %s3)
+    }
+    yield %s0
+  }, else = {
+    yield sw
+  })
+  return (%s1)
+}
+
+; Resta `pres` solo a los tokens de `vis` cuyo bloque puede cruzar `cb`.
+; En `el_reduce`, los bloques con `bm[b] < cb` ni se escriben en `w` ni se leen al compactar.
+; Si `t >= len(w)` o `b >= len(bm)`, mantiene la lectura/escritura en `w` para conservar
+; exactamente las trampas de índice y el comportamiento de `el_penaliza`.
+fn el_penaliza_bloques<W, B, I>(w: slice<W, mut, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, vis: slice<I, shr, u32<wrap>>, cb: f64<ieee754>, pres: f64<ieee754>, sw: st<W>) -> (sw': st<W>)
+where disjoint(W, B, I)
+{
+  %n = slice.len(vis)
+  %lw = slice.len(w)
+  %nb = slice.len(bm)
+  %hay = u64.gt(%n, 0:u64<wrap>)
+  %con = f64.ne(pres, 0.0:f64<ieee754>)
+  %haz = bool.and(%hay, %con)
+  %s1 = gamma(%haz, then = {
+    %s0 = theta_while(max = %n, init = sw) |%k, %s| {
+      %t = cast<u64<wrap>>(vis[%k])
+      %b = u64.shr<wrap>(%t, 6:u64<wrap>)
+      %en_w = u64.lt(%t, %lw)
+      %en_b = u64.lt(%b, %nb)
+      %en = bool.and(%en_w, %en_b)
+      %haz_t = gamma(%en, then = {
+        %mira = f64.ge(bm[%b], cb)
+        yield %mira
+      }, else = {
+        yield true
+      })
+      %s_next = gamma(%haz_t, then = {
+        (%a, %s2) = load<W>(w, %t, %s)
+        %b1 = f64.sub<ieee754>(%a, pres)
+        %s3 = store<W>(w, %t, %b1, %s2)
+        yield %s3
+      }, else = {
+        yield %s
+      })
+      yield (continue = true, next_acc = %s_next)
+    }
+    yield %s0
+  }, else = {
+    yield sw
+  })
   return (%s1)
 }
 
@@ -685,7 +736,64 @@ where disjoint(Z, I, W, B, N, D), len(z) == len(w), len(z) == len(id)
     %sube = f64.max<ieee754>(%neg, 0.0:f64<ieee754>)
     %corte = f64.sub<ieee754>(%cota, %baja)
     %cb = f64.sub<ieee754>(%corte, %sube)
-    ; Acaba esos bloques. Del resto de `w` nadie lee.
+    %con_t = f32.gt(tope, 0.0:f32<ieee754>)
+    %tp = select(%con_t, tope, 0.0:f32<ieee754>)
+    ; Con `tope > 0` y `mult > 0` finitos, `el_acabado` es monótono no decreciente en `z`.
+    ; Invertimos el tope con margen conservador en el espacio de tanh y lo verificamos con
+    ; `el_acabado` para saltar `el_tanh` (`f64.exp`) en todo token crudo con `z < z_umbral`.
+    %con_m = f32.gt(mult, 0.0:f32<ieee754>)
+    %ft = f32.is_finite(tope)
+    %fm = f32.is_finite(mult)
+    %fc = f64.is_finite(%cb)
+    %fco = f64.is_finite(%corte)
+    %fp = f64.is_finite(%pr)
+    %sent_p = f64.sub<ieee754>(-1000000000000000000000000000000000000000.0:f64<ieee754>, %pr)
+    %sent_ok = f64.lt(%sent_p, %corte)
+    %cb_ok = f64.gt(%cb, -1000000000000000000000000000000000000000.0:f64<ieee754>)
+    %h01_0 = bool.and(%con_t, %con_m)
+    %h01_1 = bool.and(%ft, %fm)
+    %h01_2 = bool.and(%fc, %fco)
+    %h01_3 = bool.and(%fp, %sent_ok)
+    %h01_4 = bool.and(%h01_0, %h01_1)
+    %h01_5 = bool.and(%h01_2, %h01_3)
+    %h01_6 = bool.and(%h01_4, %h01_5)
+    %h01_pre = bool.and(%h01_6, %cb_ok)
+    (%usa_crudo, %z_umbral) = gamma(%h01_pre, then = {
+      %td = cast<f64<ieee754>>(tope)
+      %md = cast<f64<ieee754>>(mult)
+      %r0 = f64.div<ieee754>(%cb, %td)
+      %r1 = f64.sub<ieee754>(%r0, 0.000001:f64<ieee754>)
+      %r_lo = f64.gt(%r1, -1.0:f64<ieee754>)
+      %r_hi = f64.lt(%r1, 1.0:f64<ieee754>)
+      %r_ok = bool.and(%r_lo, %r_hi)
+      (%ok, %zu) = gamma(%r_ok, then = {
+        %num = f64.add<ieee754>(1.0:f64<ieee754>, %r1)
+        %den = f64.sub<ieee754>(1.0:f64<ieee754>, %r1)
+        %raz = f64.div<ieee754>(%num, %den)
+        %raza = cast<f64<approx(eps=0.00000000000001)>>(%raz)
+        %lg0 = f64.log<approx(eps=0.00000000000001)>(%raza)
+        %lg = cast<f64<ieee754>>(%lg0)
+        %b_lim = f64.mul<ieee754>(%lg, 0.5:f64<ieee754>)
+        %a_lim = f64.mul<ieee754>(%b_lim, %td)
+        %z_d = f64.div<ieee754>(%a_lim, %md)
+        %z_est = cast<f32<ieee754>>(%z_d)
+        %z_fin = f32.is_finite(%z_est)
+        %chk = gamma(%z_fin, then = {
+          %ev = call el_acabado<>(%z_est, mult, %tp)
+          %lt = f64.lt(%ev, %cb)
+          yield %lt
+        }, else = {
+          yield false
+        })
+        yield (%chk, %z_est)
+      }, else = {
+        yield (false, 0.0:f32<ieee754>)
+      })
+      yield (%ok, %zu)
+    }, else = {
+      yield (false, 0.0:f32<ieee754>)
+    })
+    ; Acaba esos bloques sin lanzar un `par_for` de 64 elementos por cada uno. Del resto de `w` nadie lee.
     (%w1, %b4) = theta_while(max = %nb, init = (sw, %b3)) |%b, (%s, %t)| {
       (%v, %t2) = load<B>(bm, %b, %t)
       %mira = f64.ge(%v, %cb)
@@ -693,19 +801,29 @@ where disjoint(Z, I, W, B, N, D), len(z) == len(w), len(z) == len(id)
         %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
         %r = u64.sub<wrap>(%n, %i0)
         %l = u64.min(%r, 64:u64<wrap>)
-        %zb = slice.sub(z, %i0, %l)
-        %lz = slice.len(%zb)
-        %wb = slice.sub(w, %i0, %lz)
-        %s2 = call el_acaba<Z, W>(%zb, %wb, mult, tope, %s)
+        %s2 = theta_while(max = %l, init = %s) |%j, %ss| {
+          %i = u64.add<wrap>(%i0, %j)
+          %zi = cast<f32<ieee754>>(z[%i])
+          %salta0 = f32.lt(%zi, %z_umbral)
+          %salta = bool.and(%usa_crudo, %salta0)
+          %e = gamma(%salta, then = {
+            yield -1000000000000000000000000000000000000000.0:f64<ieee754>
+          }, else = {
+            %ev = call el_acabado<>(%zi, mult, %tp)
+            yield %ev
+          })
+          %ss2 = store<W>(w, %i, %e, %ss)
+          yield (continue = true, next_acc = %ss2)
+        }
         yield %s2
       }, else = {
         yield %s
       })
       yield (continue = true, next_s = %s9, next_t = %t2)
     }
-    %w2 = call el_penaliza<W, I>(w, vis, pres, %w1)
+    (%w2, %b4p) = call el_penaliza_bloques<W, B, I>(w, bm, vis, %cb, pres, %w1) lend(%b4)
     ; Los junta al principio de `w`, en su orden.
-    (%m, %w3, %b5, %d3) = theta_while(max = %nb, init = (0:u64<wrap>, %w2, %b4, sd)) |%b, (%a, %s, %t, %e)| {
+    (%m, %w3, %b5, %d3) = theta_while(max = %nb, init = (0:u64<wrap>, %w2, %b4p, sd)) |%b, (%a, %s, %t, %e)| {
       (%v, %t2) = load<B>(bm, %b, %t)
       %mira = f64.ge(%v, %cb)
       (%a9, %s9, %e9) = gamma(%mira, then = {

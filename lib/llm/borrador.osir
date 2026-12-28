@@ -32,6 +32,59 @@ fn bo_afinidad<A, S, P>(ant: slice<A, shr, u16<wrap>>, sig: slice<S, shr, u16<wr
   return (%w)
 }
 
+; Cuatro productos de afinidad en paralelo sobre la misma fila de `ant` y `p`: reutiliza
+; `bf16(ant[j]) · p[j]` y solapa cuatro lecturas de `sig` en memoria sin asignar búferes.
+fn bo_afinidad4<A, S, P>(
+  ant: slice<A, shr, u16<wrap>>,
+  sig0: slice<S, shr, u16<wrap>>,
+  sig1: slice<S, shr, u16<wrap>>,
+  sig2: slice<S, shr, u16<wrap>>,
+  sig3: slice<S, shr, u16<wrap>>,
+  p: slice<P, shr, f32<ieee754>>,
+  r: u64<wrap>
+) -> (v0: f32<ieee754>, v1: f32<ieee754>, v2: f32<ieee754>, v3: f32<ieee754>)
+{
+  (%a0, %a1, %a2, %a3) = theta_while(
+    max = r,
+    init = (0.0:f32<reassoc(ulp=4)>, 0.0:f32<reassoc(ulp=4)>, 0.0:f32<reassoc(ulp=4)>, 0.0:f32<reassoc(ulp=4)>)
+  ) |%j, (%acc0, %acc1, %acc2, %acc3)| {
+    %an0 = cast<u32<wrap>>(ant[%j])
+    %an1 = u32.shl<wrap>(%an0, 16:u32<wrap>)
+    %an = f32.from_bits<ieee754>(%an1)
+    %ap = f32.mul<ieee754>(%an, p[%j])
+    %s00 = cast<u32<wrap>>(sig0[%j])
+    %s01 = u32.shl<wrap>(%s00, 16:u32<wrap>)
+    %s0 = f32.from_bits<ieee754>(%s01)
+    %s10 = cast<u32<wrap>>(sig1[%j])
+    %s11 = u32.shl<wrap>(%s10, 16:u32<wrap>)
+    %s1 = f32.from_bits<ieee754>(%s11)
+    %s20 = cast<u32<wrap>>(sig2[%j])
+    %s21 = u32.shl<wrap>(%s20, 16:u32<wrap>)
+    %s2 = f32.from_bits<ieee754>(%s21)
+    %s30 = cast<u32<wrap>>(sig3[%j])
+    %s31 = u32.shl<wrap>(%s30, 16:u32<wrap>)
+    %s3 = f32.from_bits<ieee754>(%s31)
+    %y0 = f32.mul<ieee754>(%ap, %s0)
+    %y1 = f32.mul<ieee754>(%ap, %s1)
+    %y2 = f32.mul<ieee754>(%ap, %s2)
+    %y3 = f32.mul<ieee754>(%ap, %s3)
+    %z0 = cast<f32<reassoc(ulp=4)>>(%y0)
+    %z1 = cast<f32<reassoc(ulp=4)>>(%y1)
+    %z2 = cast<f32<reassoc(ulp=4)>>(%y2)
+    %z3 = cast<f32<reassoc(ulp=4)>>(%y3)
+    %n0 = f32.add<reassoc(ulp=4)>(%acc0, %z0)
+    %n1 = f32.add<reassoc(ulp=4)>(%acc1, %z1)
+    %n2 = f32.add<reassoc(ulp=4)>(%acc2, %z2)
+    %n3 = f32.add<reassoc(ulp=4)>(%acc3, %z3)
+    yield (continue = true, next_acc0 = %n0, next_acc1 = %n1, next_acc2 = %n2, next_acc3 = %n3)
+  }
+  %w0 = cast<f32<ieee754>>(%a0)
+  %w1 = cast<f32<ieee754>>(%a1)
+  %w2 = cast<f32<ieee754>>(%a2)
+  %w3 = cast<f32<ieee754>>(%a3)
+  return (%w0, %w1, %w2, %w3)
+}
+
 fn bo_exp(x: f64<ieee754>) -> (y: f64<ieee754>)
 {
   %a = cast<f64<approx(eps=0.00000000000001)>>(x)
@@ -267,25 +320,77 @@ where disjoint(ANC, TEM, AZA, Z, INI, PH, ANT, SIG, TOK, VAN, CQ, Q, V)
         %z_4 = slice.sub(ant, %v_4, r)
         %v_5 = u64.mul<wrap>(%e_2, r)
         %z_5 = slice.sub(ph, %v_5, r)
-        (%mejor_3, %scq_10, %sv_13) = theta_while(max = top, init = (0:u64<wrap>, %scq_7, %sv_7)) |%j_2, (%mejor, %scq_8, %sv_8)| {
-          (%v_7, %scq_9) = load<CQ>(%z_2, %j_2, %scq_8)
-          %v_6 = cast<u64<wrap>>(%v_7)
-          %v_8 = u64.mul<wrap>(%v_6, r)
-          %z_6 = slice.sub(sig, %v_8, r)
-          (%a_4, %sv_9) = load<V>(v, %j_2, %sv_8)
-          %v_9 = call bo_acaba(%a_4, escala, tope_)
-          %v_10 = call bo_afinidad<ANT, SIG, PH>(%z_4, %z_6, %z_5, r)
-          %v_11 = f32.add<ieee754>(%v_9, %v_10)
-          %sv_10 = store<V>(v, %j_2, %v_11, %sv_9)
-          (%si, %sv_11) = load<V>(v, %j_2, %sv_10)
-          (%si_2, %sv_12) = load<V>(v, %mejor, %sv_11)
-          %si_3 = f32.gt(%si, %si_2)
-          %mejor_2 = gamma(%si_3, then = {
-            yield %j_2
-          }, else = {
-            yield %mejor
-          })
-          yield (continue = true, next_mejor = %mejor_2, next_scq_8 = %scq_9, next_sv_8 = %sv_12)
+        ; Evalúa candidatos de 4 en 4 para reutilizar `ant · ph` y solapar lecturas de `sig`.
+        %n4 = u64.shr<wrap>(top, 2:u64<wrap>)
+        (%mejor_4a, %scq_10a, %sv_13a) = theta_while(max = %n4, init = (0:u64<wrap>, %scq_7, %sv_7)) |%g4, (%mejor, %scq_8, %sv_8)| {
+          %j0 = u64.shl<wrap>(%g4, 2:u64<wrap>)
+          %j1 = u64.add<wrap>(%j0, 1:u64<wrap>)
+          %j2 = u64.add<wrap>(%j0, 2:u64<wrap>)
+          %j3 = u64.add<wrap>(%j0, 3:u64<wrap>)
+          (%c0_32, %scq_8a) = load<CQ>(%z_2, %j0, %scq_8)
+          (%c1_32, %scq_8b) = load<CQ>(%z_2, %j1, %scq_8a)
+          (%c2_32, %scq_8c) = load<CQ>(%z_2, %j2, %scq_8b)
+          (%c3_32, %scq_9) = load<CQ>(%z_2, %j3, %scq_8c)
+          %c0 = cast<u64<wrap>>(%c0_32)
+          %c1 = cast<u64<wrap>>(%c1_32)
+          %c2 = cast<u64<wrap>>(%c2_32)
+          %c3 = cast<u64<wrap>>(%c3_32)
+          %o0 = u64.mul<wrap>(%c0, r)
+          %o1 = u64.mul<wrap>(%c1, r)
+          %o2 = u64.mul<wrap>(%c2, r)
+          %o3 = u64.mul<wrap>(%c3, r)
+          %sg0 = slice.sub(sig, %o0, r)
+          %sg1 = slice.sub(sig, %o1, r)
+          %sg2 = slice.sub(sig, %o2, r)
+          %sg3 = slice.sub(sig, %o3, r)
+          (%af0, %af1, %af2, %af3) = call bo_afinidad4<ANT, SIG, PH>(%z_4, %sg0, %sg1, %sg2, %sg3, %z_5, r)
+          (%l0, %sv_8a) = load<V>(v, %j0, %sv_8)
+          %b0 = call bo_acaba(%l0, escala, tope_)
+          %u0 = f32.add<ieee754>(%b0, %af0)
+          %sv_8b = store<V>(v, %j0, %u0, %sv_8a)
+          (%m0, %sv_8c) = load<V>(v, %mejor, %sv_8b)
+          %gt0 = f32.gt(%u0, %m0)
+          %mejor_0 = select(%gt0, %j0, %mejor)
+          (%l1, %sv_8d) = load<V>(v, %j1, %sv_8c)
+          %b1 = call bo_acaba(%l1, escala, tope_)
+          %u1 = f32.add<ieee754>(%b1, %af1)
+          %sv_8e = store<V>(v, %j1, %u1, %sv_8d)
+          (%m1, %sv_8f) = load<V>(v, %mejor_0, %sv_8e)
+          %gt1 = f32.gt(%u1, %m1)
+          %mejor_1 = select(%gt1, %j1, %mejor_0)
+          (%l2, %sv_8g) = load<V>(v, %j2, %sv_8f)
+          %b2 = call bo_acaba(%l2, escala, tope_)
+          %u2 = f32.add<ieee754>(%b2, %af2)
+          %sv_8h = store<V>(v, %j2, %u2, %sv_8g)
+          (%m2, %sv_8i) = load<V>(v, %mejor_1, %sv_8h)
+          %gt2 = f32.gt(%u2, %m2)
+          %mejor_2 = select(%gt2, %j2, %mejor_1)
+          (%l3, %sv_8j) = load<V>(v, %j3, %sv_8i)
+          %b3 = call bo_acaba(%l3, escala, tope_)
+          %u3 = f32.add<ieee754>(%b3, %af3)
+          %sv_8k = store<V>(v, %j3, %u3, %sv_8j)
+          (%m3, %sv_9) = load<V>(v, %mejor_2, %sv_8k)
+          %gt3 = f32.gt(%u3, %m3)
+          %mejor_3_i = select(%gt3, %j3, %mejor_2)
+          yield (continue = true, next_mejor = %mejor_3_i, next_scq_8 = %scq_9, next_sv_8 = %sv_9)
+        }
+        %base_rem = u64.shl<wrap>(%n4, 2:u64<wrap>)
+        %rem = u64.sub<wrap>(top, %base_rem)
+        (%mejor_3, %scq_10, %sv_13) = theta_while(max = %rem, init = (%mejor_4a, %scq_10a, %sv_13a)) |%jr, (%mejor_r, %scq_r, %sv_r)| {
+          %j_2 = u64.add<wrap>(%base_rem, %jr)
+          (%v_7r, %scq_r2) = load<CQ>(%z_2, %j_2, %scq_r)
+          %v_6r = cast<u64<wrap>>(%v_7r)
+          %v_8r = u64.mul<wrap>(%v_6r, r)
+          %z_6r = slice.sub(sig, %v_8r, r)
+          (%a_4r, %sv_r2) = load<V>(v, %j_2, %sv_r)
+          %v_9r = call bo_acaba(%a_4r, escala, tope_)
+          %v_10r = call bo_afinidad<ANT, SIG, PH>(%z_4, %z_6r, %z_5, r)
+          %v_11r = f32.add<ieee754>(%v_9r, %v_10r)
+          %sv_r3 = store<V>(v, %j_2, %v_11r, %sv_r2)
+          (%si_2r, %sv_r4) = load<V>(v, %mejor_r, %sv_r3)
+          %si_3r = f32.gt(%v_11r, %si_2r)
+          %mejor_r2 = select(%si_3r, %j_2, %mejor_r)
+          yield (continue = true, next_mejor_r = %mejor_r2, next_scq_r = %scq_r2, next_sv_r = %sv_r4)
         }
         (%vm, %sv_14) = load<V>(v, %mejor_3, %sv_13)
         %si_4 = f64.gt(corta, 0.000000:f64<ieee754>)
