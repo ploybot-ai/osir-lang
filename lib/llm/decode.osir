@@ -46,6 +46,19 @@ fn llm_expf<>(x: f32<ieee754>) -> (y: f32<ieee754>)
   return (%y)
 }
 
+; exp(x) rápida con `approx(eps=0.0001)` (en Metal baja a `fast::exp`): satura en
+; [-87, 88] para mantener el resultado en normales (>= exp(-87) ≈ 1.64e-38 > 2^-126)
+; y evitar repeticiones en la CPU por subnormales.
+fn llm_exp_rapido<>(x: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %xc0 = f32.max<ieee754>(x, -87.0:f32<ieee754>)
+  %xc = f32.min<ieee754>(%xc0, 88.0:f32<ieee754>)
+  %xa = cast<f32<approx(eps=0.0001)>>(%xc)
+  %ya = f32.exp<approx(eps=0.0001)>(%xa)
+  %y = cast<f32<ieee754>>(%ya)
+  return (%y)
+}
+
 ; RMSNorm, primera pasada: r[t] = 1 / sqrt(sum_j x[t*D + j]^2 / D + eps).
 fn llm_rms_inv<RX, RR>(
   x: slice<RX, shr, f32<ieee754>>,
@@ -182,7 +195,7 @@ where disjoint(RG, RY)
       %gi64 = cast<u64<wrap>>(%gi)
       %ui64 = cast<u64<wrap>>(%ui)
       %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gu[%gi64])
-      %ex = call llm_expf<>(%ng)
+      %ex = call llm_exp_rapido<>(%ng)
       %den = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
       %sl = f32.div<ieee754>(gu[%gi64], %den)
       %v = f32.mul<ieee754>(%sl, gu[%ui64])
@@ -196,7 +209,7 @@ where disjoint(RG, RY)
       %gi = u64.add<wrap>(%tb, %e)
       %ui = u64.add<wrap>(%gi, f)
       %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gu[%gi])
-      %ex = call llm_expf<>(%ng)
+      %ex = call llm_exp_rapido<>(%ng)
       %den = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
       %sl = f32.div<ieee754>(gu[%gi], %den)
       %v = f32.mul<ieee754>(%sl, gu[%ui])
@@ -220,7 +233,7 @@ where disjoint(RG, RY)
   %s1 = par_for<RY>(out = (y, sy)) |%e| {
     %ui = u64.add<wrap>(%e, %n)
     %ng = f32.sub<ieee754>(0.0:f32<ieee754>, gu[%e])
-    %ex = call llm_expf<>(%ng)
+    %ex = call llm_exp_rapido<>(%ng)
     %den = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
     %sl = f32.div<ieee754>(gu[%e], %den)
     %v = f32.mul<ieee754>(%sl, gu[%ui])
@@ -292,6 +305,152 @@ where disjoint(RA, RY), disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY)
     yield %v
   }
   return (%s1)
+}
+
+; RMSNorm fundida en una sola pasada por fila: y[t, i] = x[t, i] · inv(x[t]) · w[i].
+; Mantiene el umbral de `q35_row_inv` (si eps >= 1e-12, anula normales mínimos |x| < 1e-18)
+; y el mismo orden de redondeo que `llm_rms_scale_filas`.
+fn llm_rms_norm_fused<RX, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  eps: f32<ieee754>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RW, RY)
+{
+  %df = cast<f32<ieee754>>(d)
+  %use_th = f32.ge<ieee754>(eps, 0.000000000001:f32<ieee754>)
+  %thresh = select(%use_th, 0.000000000000000001:f32<ieee754>, 0.0:f32<ieee754>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, d)
+    %xb = u64.mul<wrap>(%t, d)
+    %i = u64.sub<wrap>(%e, %xb)
+    %ss = fold<+, f32<reassoc(ulp=4)>>(0..d, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %xj = u64.add<wrap>(%xb, %j)
+      %xv = cast<f32<ieee754>>(x[%xj])
+      %av = f32.abs<ieee754>(%xv)
+      %tiny = f32.lt<ieee754>(%av, %thresh)
+      %vf = select(%tiny, 0.0:f32<ieee754>, %xv)
+      %v = cast<f32<reassoc(ulp=4)>>(%vf)
+      %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+      yield %sq
+    }
+    %s = cast<f32<ieee754>>(%ss)
+    %m = f32.div<ieee754>(%s, %df)
+    %me = f32.add<ieee754>(%m, eps)
+    %rt = f32.sqrt<ieee754>(%me)
+    %inv = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
+    %xa = f32.mul<ieee754>(x[%e], %inv)
+    %b = f32.mul<ieee754>(%xa, w[%i])
+    yield %b
+  }
+  return (%s1)
+}
+
+; RMSNorm + residual fundida en una sola pasada por fila: y[t, i] = a[t, i] + x[t, i] · inv(x[t]) · w[i].
+; Mantiene el umbral de `q35_row_inv` (si eps >= 1e-12, anula normales mínimos |x| < 1e-18)
+; y el mismo orden de redondeo que `llm_rms_suma_filas`.
+fn llm_rms_suma_fused<RA, RX, RW, RY>(
+  a: slice<RA, shr, f32<ieee754>>,
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  eps: f32<ieee754>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RA, RY), disjoint(RX, RY), disjoint(RW, RY)
+{
+  %df = cast<f32<ieee754>>(d)
+  %use_th = f32.ge<ieee754>(eps, 0.000000000001:f32<ieee754>)
+  %thresh = select(%use_th, 0.000000000000000001:f32<ieee754>, 0.0:f32<ieee754>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, d)
+    %xb = u64.mul<wrap>(%t, d)
+    %i = u64.sub<wrap>(%e, %xb)
+    %ss = fold<+, f32<reassoc(ulp=4)>>(0..d, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %xj = u64.add<wrap>(%xb, %j)
+      %xv = cast<f32<ieee754>>(x[%xj])
+      %av = f32.abs<ieee754>(%xv)
+      %tiny = f32.lt<ieee754>(%av, %thresh)
+      %vf = select(%tiny, 0.0:f32<ieee754>, %xv)
+      %v = cast<f32<reassoc(ulp=4)>>(%vf)
+      %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+      yield %sq
+    }
+    %s = cast<f32<ieee754>>(%ss)
+    %m = f32.div<ieee754>(%s, %df)
+    %me = f32.add<ieee754>(%m, eps)
+    %rt = f32.sqrt<ieee754>(%me)
+    %inv = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
+    %b = f32.mul<ieee754>(x[%e], %inv)
+    %c = f32.mul<ieee754>(%b, w[%i])
+    %v = f32.add<ieee754>(a[%e], %c)
+    yield %v
+  }
+  return (%s1)
+}
+
+; RMSNorm + residual + copia de estado oculto a `tap` fundida en una sola pasada por fila:
+;   y[t, i]   = a[t, i] + x[t, i] · inv(x[t]) · w[i]
+;   tap[t, i] = y[t, i]
+; Usa `par_blocks` para admitir dos salidas disjuntas (`y` y `tap`). Mantiene el umbral de
+; `q35_row_inv` (si eps >= 1e-12, anula normales mínimos |x| < 1e-18) y el mismo orden de
+; redondeo que `llm_rms_suma_fused`.
+fn llm_rms_suma_tap_fused<RA, RX, RW, RY, RT>(
+  a: slice<RA, shr, f32<ieee754>>,
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  tap: slice<RT, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  eps: f32<ieee754>,
+  sy: st<RY>,
+  st_tap: st<RT>
+) -> (sy': st<RY>, st_tap': st<RT>)
+where disjoint(RA, RY, RT), disjoint(RX, RY, RT), disjoint(RW, RY, RT)
+{
+  %df = cast<f32<ieee754>>(d)
+  %use_th = f32.ge<ieee754>(eps, 0.000000000001:f32<ieee754>)
+  %thresh = select(%use_th, 0.000000000000000001:f32<ieee754>, 0.0:f32<ieee754>)
+  %ly = slice.len(y)
+  %nt = u64.div<wrap>(%ly, d)
+  (%sy1, %st1) = par_blocks<RY -> BY, RT -> BT>(count = %nt, out = ((y, sy, d), (tap, st_tap, d))) |%t, (%yb, %syb), (%tb, %stb)| {
+    %xb = u64.mul<wrap>(%t, d)
+    %ss = fold<+, f32<reassoc(ulp=4)>>(0..d, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %xj = u64.add<wrap>(%xb, %j)
+      %xv = cast<f32<ieee754>>(x[%xj])
+      %av = f32.abs<ieee754>(%xv)
+      %tiny = f32.lt<ieee754>(%av, %thresh)
+      %vf = select(%tiny, 0.0:f32<ieee754>, %xv)
+      %v = cast<f32<reassoc(ulp=4)>>(%vf)
+      %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+      yield %sq
+    }
+    %s = cast<f32<ieee754>>(%ss)
+    %m = f32.div<ieee754>(%s, %df)
+    %me = f32.add<ieee754>(%m, eps)
+    %rt = f32.sqrt<ieee754>(%me)
+    %inv = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
+    %syb1 = par_for<BY>(out = (%yb, %syb)) |%i| {
+      %e = u64.add<wrap>(%xb, %i)
+      %b = f32.mul<ieee754>(x[%e], %inv)
+      %c = f32.mul<ieee754>(%b, w[%i])
+      %v = f32.add<ieee754>(a[%e], %c)
+      yield %v
+    }
+    %stb1 = par_for<BT>(out = (%tb, %stb)) |%i| {
+      %e = u64.add<wrap>(%xb, %i)
+      %b = f32.mul<ieee754>(x[%e], %inv)
+      %c = f32.mul<ieee754>(%b, w[%i])
+      %v = f32.add<ieee754>(a[%e], %c)
+      yield %v
+    }
+    yield (next_syb = %syb1, next_stb = %stb1)
+  }
+  return (%sy1, %st1)
 }
 
 ; Atención de un token con la caché KV en trozos de C posiciones (flash-decoding):
@@ -382,7 +541,7 @@ where disjoint(RS, RP), disjoint(RM, RP), len(s) == len(p)
     %hb = u64.mul<wrap>(%hh, nc)
     %mi = u64.add<wrap>(%hb, %ci)
     %d = f32.sub<ieee754>(s[%e], pm[%mi])
-    %ex = call llm_expf<>(%d)
+    %ex = call llm_exp_rapido<>(%d)
     yield %ex
   }
   return (%s1)
@@ -462,7 +621,7 @@ optimize llm_attn_chunk_out_m using llm_attn_mma
 
 ; 5. Salida de cada trozo: po[(c*H + h)*Dh + i] = sum_{j en el trozo c} p[h*L + j] · v[j, kv(h), i].
 ; Las cabezas de un trozo van seguidas: leen las mismas filas de v, y la GPU las puede juntar
-; en una tesela que las lee una vez. En GPU Apple unificada reparte cada (trozo, grupo KV) con `mma(auto)`.
+; en una tesela que las lee una vez. En GPU Apple unificada reparte cada (trozo, grupo KV) con `mma(auto)` cuando `nh / nkv >= 64` y el trozo es múltiplo de 32.
 fn llm_attn_chunk_out<RP, RV, RO>(
   p: slice<RP, shr, f32<ieee754>>,
   v: slice<RV, shr, f16<ieee754>>,
@@ -497,6 +656,9 @@ where disjoint(RP, RO), disjoint(RV, RO)
   %s_out = gamma(%try_m, then = {
     %rem = u64.rem<wrap>(nh, nkv)
     %div_ok = u64.eq(%rem, 0:u64<wrap>)
+    %grp = u64.div<wrap>(nh, nkv)
+    %grp_ok = u64.ge(%grp, 64:u64<wrap>)
+    %div_grp = bool.and(%div_ok, %grp_ok)
     %hd = u64.mul<wrap>(nh, dh)
     %kd = u64.mul<wrap>(nkv, dh)
     %npo_exp = u64.mul<wrap>(nc, %hd)
@@ -514,15 +676,22 @@ where disjoint(RP, RO), disjoint(RV, RO)
     %c4 = u64.le(%lp_tot, 2147483647:u64<wrap>)
     %c5 = u64.le(%lv_tot, 2147483647:u64<wrap>)
     %c6 = u64.le(%lpo_tot, 2147483647:u64<wrap>)
-    %ok0 = bool.and(%div_ok, %c0)
+    %c_rem = u64.and(c, 31:u64<wrap>)
+    %c_m32 = u64.eq(%c_rem, 0:u64<wrap>)
+    %l_rem = u64.and(l, 31:u64<wrap>)
+    %l_m32 = u64.eq(%l_rem, 0:u64<wrap>)
+    %multi = u64.gt(nc, 1:u64<wrap>)
+    %len_ok = bool.or(%multi, %l_m32)
+    %m32_ok = bool.and(%c_m32, %len_ok)
+    %ok0 = bool.and(%div_grp, %c0)
     %ok1 = bool.and(%c1, %c2)
     %ok2 = bool.and(%c3, %c4)
     %ok3 = bool.and(%c5, %c6)
     %ok01 = bool.and(%ok0, %ok1)
     %ok23 = bool.and(%ok2, %ok3)
-    %ok = bool.and(%ok01, %ok23)
+    %ok_m32 = bool.and(%ok23, %m32_ok)
+    %ok = bool.and(%ok01, %ok_m32)
     %sm = gamma(%ok, then = {
-      %grp = u64.div<wrap>(nh, nkv)
       %gl = u64.mul<wrap>(%grp, l)
       %lpo = u64.mul<wrap>(%grp, dh)
       %total = u64.mul<wrap>(nc, nkv)
@@ -552,7 +721,6 @@ where disjoint(RP, RO), disjoint(RV, RO)
       }
       yield %s_m
     }, else = {
-      %grp = u64.div<wrap>(nh, nkv)
       %kstride = u64.mul<wrap>(nkv, dh)
       %s1 = par_for<RO>(out = (po, so)) |%e| {
         %hc = u64.div<wrap>(%e, dh)

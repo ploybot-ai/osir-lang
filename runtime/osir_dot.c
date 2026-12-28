@@ -185,6 +185,8 @@ static void metal_corta(void);
 static int metal_acabado(void);
 static void metal_drop_resident(void *);
 static int metal_unified(void);
+static int metal_nax_disponible(void);
+static unsigned metal_nax_caps_public(void);
 static int metal_gpu(char *, uint64_t, uint64_t *, uint64_t *);
 static uint32_t lote_trap_bits;
 static double lote_gpu_s, lote_enc_s;
@@ -195,6 +197,9 @@ static int lote_trace, lote_muestras;
 static int cuda_loop(job *);
 static int cuda_ready(const char *);
 static int cuda_gpu(char *, uint64_t, uint64_t *, uint64_t *);
+static unsigned metal_nax_caps_public(void) { return 0u; }
+#else
+static unsigned metal_nax_caps_public(void) { return 0u; }
 #endif
 
 // Memoria residente: zonas que el llamador promete no cambiar (los pesos de un modelo,
@@ -394,9 +399,20 @@ void osir_rt_residente_olvida(const void *ptr) {
     pthread_mutex_unlock(&devices);
 }
 
+#ifdef __APPLE__
+static int lote_suelto;
+static int lote_suelto_fallo;
+static void lote_vaciar(void);
+#else
+enum { lote_suelto = 0 };
+#endif
+
 // Antes de liberar la zona o de cambiarla sin avisar. `ptr` es el que se registró.
 void osir_rt_residente_suelta(const void *ptr) {
     if (!ptr) return;
+#ifdef __APPLE__
+    if (lote_suelto) lote_vaciar();
+#endif
     pthread_mutex_lock(&devices);
     size_t at = resident_upto(ptr);
     if (at && residents[at - 1].ptr == ptr) {
@@ -414,12 +430,16 @@ void osir_rt_residente_suelta(const void *ptr) {
 }
 
 // El host va a leer [ptr, ptr+bytes) de una zona residente: trae lo que el modo lote de CUDA
-// escribió ahí en la GPU. En el Mac (memoria unificada) no hace nada.
+// escribió ahí en la GPU. En el Mac (memoria unificada), espera si queda un lote suelto.
 void osir_rt_residente_trae(const void *ptr, uint64_t bytes) {
 #ifdef __linux__
     pthread_mutex_lock(&devices);
     cuda_fetch(ptr, bytes);
     pthread_mutex_unlock(&devices);
+#elif defined(__APPLE__)
+    (void)ptr;
+    (void)bytes;
+    if (lote_suelto) lote_vaciar();
 #else
     (void)ptr;
     (void)bytes;
@@ -527,11 +547,12 @@ static void *launch(void *ptr) {
     return NULL;
 }
 
-#ifdef __linux__
-// Un hilo fijo por dispositivo en vez de uno nuevo por llamada: crear el hilo y fijar en él
-// el contexto de CUDA (cuCtxSetCurrent en un hilo nuevo) cuesta 0,3–0,5 ms en una L4, más
-// que muchos kernels de un token. Un hueco por dispositivo: quien lanza espera si está
-// ocupado, y cada trabajo espera a su número.
+#if defined(__linux__) || defined(__APPLE__)
+// Un hilo fijo por dispositivo en vez de uno nuevo por llamada: en Linux, crear el hilo y fijar
+// en él el contexto de CUDA (cuCtxSetCurrent en un hilo nuevo) cuesta 0,3–0,5 ms en una L4, más
+// que muchos kernels de un token; en macOS evita el coste de pthread_create/pthread_join en cada
+// despacho fuera de lote. Un hueco por dispositivo: quien lanza espera si está ocupado, y cada
+// trabajo espera a su número.
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t go, done;
@@ -917,7 +938,7 @@ static int64_t schedule_body(task *t, uint64_t m) {
         }
         job *j = &jobs[i];
         *j = (job){.t=t, .device=i, .start=start, .rows=n, .elapsed=now_ns()};
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         if (device_submit(i, j)) j->rows = 0;
 #else
         if (pthread_create(&j->thread, NULL, launch, j)) j->rows = 0;
@@ -933,7 +954,7 @@ static int64_t schedule_body(task *t, uint64_t m) {
     for (int i = 1; i >= 0; --i) {
         job *j = &jobs[i];
         if (!j->rows) continue;
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         device_wait(i, j);
 #else
         pthread_join(j->thread, NULL);
@@ -973,6 +994,9 @@ static int64_t schedule_body(task *t, uint64_t m) {
 }
 
 void osir_rt_dot(const float *q, const float *db, float *out, uint64_t m, uint64_t d, cpu_fn cpu, int relu) {
+#ifdef __APPLE__
+    if (lote_suelto) lote_vaciar();
+#endif
     if (solo_cpu || m < 256 || !d || m > SIZE_MAX / sizeof(float) / d || m*d < (1u << 20)) {
         cpu(q, db, out, m, d);
         return;
@@ -1066,7 +1090,7 @@ int osir_rt_en_lote(void) { return lote; }
 // A batch can outlive the caller's stack. Never create a temporary resident
 // there. Returning NULL also leaves overlapping host registrations untouched.
 const void *osir_rt_device_borrow(const void *ptr, int64_t n, uint64_t stride) {
-    if (lote || n <= 0 || !stride || (uint64_t)n > UINT64_MAX / stride) return NULL;
+    if (lote || lote_suelto || n <= 0 || !stride || (uint64_t)n > UINT64_MAX / stride) return NULL;
     return osir_rt_residente(ptr, (uint64_t)n * stride) == 0 ? ptr : NULL;
 }
 #ifdef __APPLE__
@@ -1074,12 +1098,23 @@ static uint64_t lote_kernels, lote_cpu, lote_barreras;
 #endif
 
 static void lote_vaciar(void) {
-    if (!lote_pendiente) return;
+    if (!lote_pendiente) {
+#ifdef __APPLE__
+        lote_suelto = 0;
+        if (!lote) osir_rt_antes_cpu = NULL;
+#endif
+        return;
+    }
     lote_pendiente = 0;
 #ifdef __APPLE__
     pthread_mutex_lock(&devices);
-    if (metal_flush()) lote_fallo = 1;
+    if (metal_flush()) {
+        lote_fallo = 1;
+        if (!lote) lote_suelto_fallo = 1;
+    }
     pthread_mutex_unlock(&devices);
+    lote_suelto = 0;
+    if (!lote) osir_rt_antes_cpu = NULL;
 #elif defined(__linux__)
     pthread_mutex_lock(&devices);
     if (cuda_flush()) lote_fallo = 1;
@@ -1111,6 +1146,16 @@ int osir_rt_gpu(char *nombre, uint64_t cap, uint64_t *libre, uint64_t *total) {
 }
 
 uint64_t osir_rt_gpu_query(int32_t q) {
+#ifdef __APPLE__
+    if (q == 8) {
+        static int cached_nax = -1;
+        int v = __atomic_load_n(&cached_nax, __ATOMIC_RELAXED);
+        if (v >= 0) return (uint64_t)v;
+        v = metal_nax_disponible() ? 1 : 0;
+        __atomic_store_n(&cached_nax, v, __ATOMIC_RELAXED);
+        return (uint64_t)v;
+    }
+#endif
     uint64_t libre, total;
     if (osir_rt_gpu(NULL, 0, &libre, &total)) return 0;
     switch (q) {
@@ -1119,7 +1164,9 @@ uint64_t osir_rt_gpu_query(int32_t q) {
         case 6: return libre;
 #ifdef __APPLE__
         case 7: return metal_unified();
+        case 8: return metal_nax_disponible();
 #endif
+        case 9: return (uint64_t)metal_nax_caps_public();
         default: return 0;
     }
 }
@@ -1129,8 +1176,16 @@ int osir_rt_lote_inicio(void) {
 #ifdef __APPLE__
     if (lote) return 0;
     if (lote_en_marcha) return -1;
+    if (lote_suelto) {
+        lote_suelto = 0;
+        lote = 1;
+        osir_rt_antes_cpu = lote_vaciar;
+        OBS(osir_rt_antes_cpu = obs_antes_cpu;)
+        return 0;
+    }
     lote = 1;
-    lote_fallo = 0;
+    lote_fallo = lote_suelto_fallo;
+    lote_suelto_fallo = 0;
     lote_kernels = lote_cpu = lote_barreras = 0;
     lote_enc_s = 0.0;
     lote_trace = getenv("OSIR_TRACE_LOTE") != NULL;
@@ -1228,7 +1283,7 @@ static int lote_sin_gpu;
 // En vez de osir_rt_lote_inicio, para un equipo sin GPU que se reúne con otros que abren un lote: los bucles y las
 // reuniones van como fuera de él, y osir_rt_lote_fin se pone de acuerdo con los demás. -1 si ya hay uno abierto.
 int osir_rt_lote_sin_gpu(void) {
-    if (lote) return -1;
+    if (lote || lote_suelto) return -1;
     osir_io_tanda_sin_gpu();
     lote_sin_gpu = 1;
     return 0;
@@ -1242,8 +1297,19 @@ enum { lote_sin_gpu = 0 };
 // atrapó, dio un subnormal o falló: los resultados del lote no valen.
 int osir_rt_lote_fin(void) {
     if (lote_en_marcha) lote = 1, lote_en_marcha = 0;
+#ifdef __APPLE__
+    if (lote_suelto) lote = 1, lote_suelto = 0;
+#endif
     if (!lote) {
-        if (!lote_sin_gpu) return 0;
+        if (!lote_sin_gpu) {
+#ifdef __APPLE__
+            if (lote_suelto_fallo) {
+                lote_suelto_fallo = 0;
+                return -1;
+            }
+#endif
+            return 0;
+        }
 #if defined(OSIR_IO_TANDA) && defined(OSIR_IO_NODES)
         lote_sin_gpu = 0;
 #endif
@@ -1256,6 +1322,7 @@ int osir_rt_lote_fin(void) {
     lote = 0;
     osir_rt_antes_cpu = NULL;
 #ifdef __APPLE__
+    lote_suelto_fallo = 0;
     if (lote_trace)
         fprintf(stderr, "osir lote: %llu kernels en la GPU (%.3f ms de GPU, %.3f ms de codificacion, %llu barreras), %llu en la CPU%s\n",
                 (unsigned long long)lote_kernels, lote_gpu_s * 1e3, lote_enc_s * 1e3, (unsigned long long)lote_barreras, (unsigned long long)lote_cpu, lote_fallo ? ", FALLO" : "");
@@ -1266,10 +1333,26 @@ int osir_rt_lote_fin(void) {
 // En vez de osir_rt_lote_fin, cuando lo que se ha encargado no hace falta aún: la GPU empieza y el programa sigue con lo suyo, sin
 // lote. El siguiente osir_rt_lote_inicio va detrás, y su osir_rt_lote_fin espera por los dos: si algo salió mal, lo dice él, y ya
 // no se sabe en cuál. Hasta entonces el host no puede leer esos buffers directamente, solo dentro de bucles o tras osir_rt_residente_trae.
-// Sin CUDA, o con reuniones entre equipos, espera como osir_rt_lote_fin.
+// Con CUDA o Metal, sin reuniones entre equipos, suelta sin esperar; en el resto espera como osir_rt_lote_fin.
 int osir_rt_lote_suelta(void) {
 #if defined(__linux__) && !(defined(OSIR_IO_TANDA) && defined(OSIR_IO_NODES))
     if (lote) return cuda_batch_loose();
+#elif defined(__APPLE__) && !(defined(OSIR_IO_TANDA) && defined(OSIR_IO_NODES))
+    if (lote) {
+        int obs_gpu = 0;
+        OBS(obs_gpu = osir_obs_gpu_mira();)
+        if (lote_fallo || obs_gpu) return osir_rt_lote_fin();
+        if (lote_pendiente) {
+            pthread_mutex_lock(&devices);
+            metal_corta();
+            pthread_mutex_unlock(&devices);
+            lote_suelto = 1;
+        } else {
+            osir_rt_antes_cpu = NULL;
+        }
+        lote = 0;
+        return 0;
+    }
 #endif
     return osir_rt_lote_fin();
 }
@@ -1278,6 +1361,7 @@ int osir_rt_lote_suelta(void) {
 // nadie puede tocar lo que usan esos bucles ni abrir otro lote. 0 si ha empezado; -1, sin haber hecho nada, si no hay lote o no es Metal.
 int osir_rt_lote_empieza(void) {
 #ifdef __APPLE__
+    if (lote_suelto) lote_vaciar();
     if (!lote || lote_sin_gpu) return -1;
     pthread_mutex_lock(&devices);
     metal_corta();
@@ -1427,6 +1511,8 @@ int64_t osir_rt_loop(int64_t rows, int64_t threads, int64_t grain, part_fn fn, v
         OBS(obs_a_la_cpu(source, obs_motivo(&t, rows)); obs_dicho = 1;)
         lote_vaciar();
         ++lote_cpu;
+    } else if (lote_suelto) {
+        lote_vaciar();
     }
 #elif defined(__linux__)
     int64_t done;
@@ -1455,10 +1541,14 @@ int64_t osir_rt_loop(int64_t rows, int64_t threads, int64_t grain, part_fn fn, v
     }
     if (solo_cpu || (!model && bytes == BLOQUES)) return cpu_prefix(&t, rows);
     // Pocas filas pero largas (un gemv de 2048 × 4096: `width` es el largo del fold) también
-    // dan trabajo de sobra a la GPU: cuenta filas × ancho frente a 64 por fila del umbral.
-    // Medido solo con CUDA (L4); en Apple sigue el umbral de filas.
+    // dan trabajo de sobra a la GPU: en CUDA cuenta filas × ancho frente a 64 por fila del umbral;
+    // en Apple (JUNTAS=8, 4 filas/warp -> 32 filas/grupo, memoria unificada sin copia) exige al menos
+    // 32 filas y 256 por fila del umbral (1 M de operaciones, igual que el umbral de `bytes == 3`).
 #ifdef __linux__
     int wide = width > 1 && rows >= 32 && (uint64_t)rows * width >= (uint64_t)threshold * 64;
+#elif defined(__APPLE__)
+    int wide = width > 1 && rows >= 32 && threshold > 0
+        && width >= ((uint64_t)threshold * 256 + (uint64_t)rows - 1) / (uint64_t)rows;
 #else
     int wide = 0;
 #endif
@@ -1523,7 +1613,7 @@ static int64_t snapshot_loop(int64_t rows, int64_t threads, int64_t grain, part_
                          merge_fn merge, const unsigned char *model, uint64_t bytes,
                          int64_t threshold, uint64_t width, uint64_t limit) {
     size_t chosen = count, n = 0;
-    if (!limit || solo_cpu || lote || rows <= 0 || !source || parts || merge || bytes == 3) goto bypass;
+    if (!limit || solo_cpu || lote || lote_suelto || rows <= 0 || !source || parts || merge || bytes == 3) goto bypass;
     int share = gpu_percent();
     if (!share || (share < 0 && rows < threshold) || env_value(ENV_COPY)) goto bypass;
     for (size_t i=0; i<count; ++i) {

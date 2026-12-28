@@ -99,9 +99,8 @@ fn contrae() -> bool {
 }
 
 /// Tolerancia desde la que valen `fast::exp`, `fast::log` y `fast::pow`. Su error relativo crece con
-/// el exponente del resultado: hasta 3,8e-6 en `exp` y 6,6e-6 en `pow` medidos en el M4, y unos
-/// 2,1e-5 según la tabla de MSL (3 + 2·|x| ulp en `exp`).
-const FAST_EPS: f64 = 1e-4;
+/// el exponente del resultado: hasta 3,8e-6 en `exp` y 6,6e-6 en `pow` medidos en el M4.
+const FAST_EPS: f64 = 1e-5;
 
 /// Prefijo de una función matemática `f32` de Metal. Sin él, y sin opciones de compilación, sale
 /// la rápida: el `#pragma` de la cabecera solo cubre los operadores. `fast::sqrt` falla en 1 o 2
@@ -210,6 +209,7 @@ pub(crate) fn f32_prelude() -> String {
         "// La GPU de Apple trata los `float` subnormales como cero (DAZ/FTZ). Cada operación\n\
          // marca `s` si eso pudo cambiar su resultado; el host repite entonces en la CPU.\n\
          static inline __attribute__((unused)) uint osir_mag(float x) { return as_type<uint>(x) & 0x7fffffffu; }\n\
+         static inline __attribute__((unused)) uint osir_leido4(float4 v) { const uint4 b = (as_type<uint4>(v) & 0x7fffffffu) - 1u; return min(min(b.x, b.y), min(b.z, b.w)); }\n\
          static inline __attribute__((unused)) uint osir_tiny(float x, uint b) { return uint(osir_mag(x) - 1u < b - 1u); }\n\
          static inline __attribute__((unused)) uint osir_subn(float x) { return osir_tiny(x, 0x00800000u); }\n\
          static inline __attribute__((unused)) uint osir_subn2(float a, float b) { return osir_subn(a) | osir_subn(b); }\n\
@@ -270,6 +270,10 @@ pub(crate) fn f32_prelude() -> String {
 
 fn is_f32(t: &TypeExpr) -> bool {
     matches!(t, TypeExpr::Float { width: FloatWidth::F32, .. })
+}
+
+fn is_ieee_float(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Float { sem: FloatSem::Ieee754, .. })
 }
 
 /// Qué contadores `--count` toca un kernel GPU (`osir_gcnt` lleva, seguidos, los pasos, los valores y los pares).
@@ -959,6 +963,15 @@ const SHFL: &str = "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
      template <class T> static inline T osir_shfl_xor(T v, uint o) { return simd_shuffle_xor(v, ushort(o)); }\n\
      #endif\n";
 
+/// Lecturas alineadas de 16 bytes en Metal (equivalentes a `osir_lee4`/`osir_lee8` de CUDA).
+pub(super) const LEE_METAL: &str = "#ifndef OSIR_LEE_METAL\n#define OSIR_LEE_METAL\n\
+     static inline float4 osir_lee4(const device float* p) { return *(const device float4*)p; }\n\
+     static inline uint4 osir_lee4(const device uint* p) { return *(const device uint4*)p; }\n\
+     static inline int4 osir_lee4(const device int* p) { return *(const device int4*)p; }\n\
+     static inline uint4 osir_lee8(const device half* p) { return *(const device uint4*)p; }\n\
+     static inline half osir_hbits(ushort b) { return as_type<half>(b); }\n\
+     #endif\n";
+
 impl<'a> FnLowerer<'a> {
     fn err(&self, msg: impl Into<String>) -> LowerError {
         LowerError { function: self.func.name.clone(), message: msg.into(), at: self.at }
@@ -1322,17 +1335,38 @@ impl<'a> FnLowerer<'a> {
         if !has_count && !self.out.one_lane && (matches!(kind, LoopKind::For) || (cuda() && matches!(kind, LoopKind::Map))) {
             k.lane_depth = Some(k.depth);
             k.vueltas = desenrolla();
-            // En una fila larga con una sola suma entera se puede dedicar
-            // el grupo entero a la fila. Todos pasan por la misma barrera.
+            // En una fila larga con una sola suma entera, o con una sola suma `f32` de un único
+            // slice en funciones `*_ancho`, se dedica el grupo de 256 hilos a la fila. Todos
+            // pasan por la misma barrera.
             if k.ranged && !cuda() {
                 let mut folds = self.m.region(body).nodes.iter().filter_map(|&id| {
                     let kind = &self.m.node(id).kind;
                     matches!(kind, NodeKind::Fold { .. }).then_some(kind)
                 });
-                k.wide = matches!(folds.next(), Some(NodeKind::Fold {
-                    op: ReduceOp::Add, acc_ty, start: Expr::Lit(Literal::UInt(0), _),
-                    end: Expr::Lit(Literal::UInt(n), _), ..
-                }) if *n >= 4096 && *acc_ty == TypeExpr::u64_wrap()) && folds.next().is_none();
+                let unico = folds.next();
+                let solo_uno = folds.next().is_none();
+                k.wide = solo_uno
+                    && matches!(unico, Some(NodeKind::Fold {
+                        op: ReduceOp::Add, acc_ty, start: Expr::Lit(Literal::UInt(0), _),
+                        end: Expr::Lit(Literal::UInt(n), _), ..
+                    }) if *n >= 4096 && *acc_ty == TypeExpr::u64_wrap());
+                if !k.wide
+                    && solo_uno
+                    && self.func.name.ends_with("_ancho")
+                    && matches!(unico, Some(NodeKind::Fold {
+                        op: ReduceOp::Add,
+                        acc_ty: TypeExpr::Float {
+                            width: FloatWidth::F32,
+                            sem: FloatSem::Reassoc { .. } | FloatSem::Approx { .. },
+                        },
+                        start: Expr::Lit(Literal::UInt(0), _),
+                        ..
+                    }))
+                {
+                    let mut slices = BTreeSet::new();
+                    slices_leidos_en_region(self.m, body, &mut slices);
+                    k.wide_f32 = slices.len() <= 1;
+                }
             }
         }
         let ys = k.body(body, &hints)?;
@@ -1524,9 +1558,11 @@ impl<'a> FnLowerer<'a> {
                     sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
                     self.out.bloques = true;
                 }
+                let body = k.lines.join("\n");
+                let lee_metal = if body.contains("osir_lee4(") || body.contains("osir_lee8(") { LEE_METAL } else { "" };
                 let _ = writeln!(
                     text,
-                    "// Generic Metal kernel lowered from RVSDG `{what}` in `{fname}`\n\
+                    "{lee_metal}// Generic Metal kernel lowered from RVSDG `{what}` in `{fname}`\n\
                      // Buffers: {desc}\n\
                      kernel void {name}(\n\
                      \tdevice {tin_decl}* in_buf [[buffer(0)]],\n\
@@ -1543,14 +1579,13 @@ impl<'a> FnLowerer<'a> {
                         None => format!("const {}", tin.as_deref().unwrap()),
                     },
                     decls = k.decls("\t", tin.as_deref()),
-                    body = k.lines.join("\n"),
                 );
                 if compact && !k.ranged { MetalKernelKind::CompactMark } else { MetalKernelKind::Map }
             }
             LoopKind::For => {
                 bufs.extend([out_buf, MetalBuffer::Count]);
                 if k.lanes {
-                    // Los 32 hilos del grupo SIMD acaban con el mismo total; escribe uno.
+                    // Los 32 o 256 hilos del grupo acaban con el mismo total; escribe uno.
                     let last = k.lines.pop().unwrap();
                     let ind = k.ind();
                     k.lines.push(format!("{ind}if (osir_lane == 0u) {{ {} }}", last.trim_start()));
@@ -1568,6 +1603,7 @@ impl<'a> FnLowerer<'a> {
                     sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
                     self.out.bloques = true;
                 }
+                let body = k.dos_vueltas(&bufs);
                 let (gid_param, ids, shfl) = if k.lanes {
                     (
                         "osir_tid",
@@ -1576,6 +1612,19 @@ impl<'a> FnLowerer<'a> {
                              \tthreadgroup ulong osir_partial[8];\n\
                              \tconst uint gid = osir_tid / 256u;\n\
                              \tconst uint osir_lane = osir_tid % 256u;\n"
+                        } else if k.wide_f32 {
+                            if body.contains("osir_dudas") {
+                                "\t// osir-lanes 256: ocho grupos SIMD por fila\n\
+                                 \tthreadgroup float osir_partial[8];\n\
+                                 \tthreadgroup uint osir_dudas[8];\n\
+                                 \tconst uint gid = osir_tid / 256u;\n\
+                                 \tconst uint osir_lane = osir_tid % 256u;\n"
+                            } else {
+                                "\t// osir-lanes 256: ocho grupos SIMD por fila\n\
+                                 \tthreadgroup float osir_partial[8];\n\
+                                 \tconst uint gid = osir_tid / 256u;\n\
+                                 \tconst uint osir_lane = osir_tid % 256u;\n"
+                            }
                         } else {
                             "\t// osir-lanes 32: un grupo SIMD por fila\n\
                          \tconst uint gid = osir_tid / 32u;\n\
@@ -1586,9 +1635,10 @@ impl<'a> FnLowerer<'a> {
                 } else {
                     ("gid", "", "")
                 };
+                let lee_metal = if body.contains("osir_lee4(") || body.contains("osir_lee8(") { LEE_METAL } else { "" };
                 let _ = writeln!(
                     text,
-                    "{shfl}// Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`\n\
+                    "{shfl}{lee_metal}// Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`\n\
                      // Buffers: {desc}\n\
                      kernel void {name}(\n\
                      \tdevice {tout}* out_buf [[buffer(0)]],\n\
@@ -1601,7 +1651,6 @@ impl<'a> FnLowerer<'a> {
                      }}\n",
                     desc = describe(&bufs),
                     decls = k.decls("\t", None),
-                    body = k.dos_vueltas(&bufs),
                 );
                 MetalKernelKind::For
             }
@@ -1628,10 +1677,12 @@ impl<'a> FnLowerer<'a> {
                 let (extra, xb) = k.extra_params(bufs.len())?;
                 bufs.extend(xb);
                 let (sub_decl, sub_flag) = k.subn_wrap("\t");
+                let body = k.lines.join("\n");
+                let lee_metal = if body.contains("osir_lee4(") || body.contains("osir_lee8(") { LEE_METAL } else { "" };
                 let tg = self.tg;
                 let _ = writeln!(
                     text,
-                    "// Generic Metal kernel lowered from RVSDG `par_map_reduce` ({op:?}) in `{fname}`\n\
+                    "{lee_metal}// Generic Metal kernel lowered from RVSDG `par_map_reduce` ({op:?}) in `{fname}`\n\
                      // Buffers: {desc}\n\
                      // Host: resultado = init ⊕ partial[0] ⊕ ... ⊕ partial[grupos-1] (grupos de {tg} hilos).\n\
                      kernel void {name}(\n\
@@ -1663,7 +1714,6 @@ impl<'a> FnLowerer<'a> {
                         None => format!("const {}", tin.as_deref().unwrap()),
                     },
                     decls = k.decls("\t\t", tin.as_deref()),
-                    body = k.lines.join("\n"),
                 );
                 MetalKernelKind::Reduce { op, acc_ty, init, threadgroup: tg }
             }
@@ -1671,7 +1721,7 @@ impl<'a> FnLowerer<'a> {
         self.out.f32_ops |= k.subn;
         self.out.body.push_str(&text);
         self.out.kernels.push(MetalKernel {
-            lanes: if k.lanes && k.wide { 256 } else if k.lanes { 32 } else { 1 },
+            lanes: if k.lanes && (k.wide || k.wide_f32) { 256 } else if k.lanes { 32 } else { 1 },
             tile: 0,
             function: fname.clone(),
             name: name.clone(),
@@ -2255,6 +2305,37 @@ pub(crate) fn fmin_expr(a: &str, b: &str, max: bool) -> String {
     }
 }
 
+/// Nombres base de los slices leídos por índice en una región y en todas sus subregiones.
+fn slices_leidos_en_region(m: &Module, reg: RegionId, out: &mut BTreeSet<String>) {
+    fn en_expr(e: &Expr, out: &mut BTreeSet<String>) {
+        match e {
+            Expr::Index(base, idx) => {
+                if let Expr::Var(s) = base.as_ref() {
+                    out.insert(s.clone());
+                }
+                en_expr(base, out);
+                en_expr(idx, out);
+            }
+            Expr::Field(base, _) => en_expr(base, out),
+            Expr::Var(_) | Expr::Lit(_, _) => {}
+        }
+    }
+    let r = m.region(reg);
+    for &nid in &r.nodes {
+        let kind = &m.node(nid).kind;
+        for_each_expr_in_kind(kind, &mut |e| en_expr(e, out));
+        if let NodeKind::Load { slice: Expr::Var(s), .. } = kind {
+            out.insert(s.clone());
+        }
+        for sub in child_regions(kind) {
+            slices_leidos_en_region(m, sub, out);
+        }
+    }
+    for e in terminator_exprs(&r.term) {
+        en_expr(e, out);
+    }
+}
+
 /// Repartir el `fold` entre los 32 hilos de un warp solo compensa si sus lecturas
 /// quedan juntas: cada slice que el cuerpo lee con un índice que depende del índice del
 /// `fold` lo usa "local" (el índice más algo fijo, dividido o convertido: hilos vecinos
@@ -2561,8 +2642,10 @@ struct KernelBuilder<'a> {
     vueltas: u32,
     /// Algún `fold` se repartió entre carriles.
     lanes: bool,
-    /// Metal, una fila por grupo de 256 hilos en el reparto dinámico.
+    /// Metal, una fila por grupo de 256 hilos en el reparto dinámico (`u64`).
     wide: bool,
+    /// Metal, una fila por grupo de 256 hilos para una sola suma `f32` de un único slice en `*_ancho`.
+    wide_f32: bool,
     /// Profundidad de llamadas metidas en línea: dentro, un nombre que no es local es un
     /// error (la función llamada no ve las variables de quien la llama).
     inline_depth: u32,
@@ -2606,6 +2689,9 @@ struct KernelBuilder<'a> {
 struct Spec {
     /// Temporales `tK` con `K > desde`: definidos dentro del bucle (no son invariantes).
     desde: u32,
+    /// Como `desde`, pero solo para `restos` (en `tesela_de_metal`, permite usar temporales
+    /// calculados antes del `for` sin meterlos en `guardas`).
+    desde_resto: u32,
     /// Cotas de los temporales de dentro: nombre C -> (lo, hi), expresiones `ulong`.
     cotas: HashMap<String, (String, String)>,
     /// Condiciones para la versión rápida, en orden (se evalúan con `&&`).
@@ -2628,6 +2714,7 @@ impl Spec {
     fn new(desde: u32) -> Self {
         Spec {
             desde,
+            desde_resto: desde,
             cotas: HashMap::new(),
             guardas: Vec::new(),
             accesos: 0,
@@ -2700,7 +2787,8 @@ fn lecturas_de_4(lines: &[String], spec: &Spec) -> Option<(Vec<String>, String)>
             };
             out[l.linea] = format!("{tabs}const {} {} = {valor};", l.et, l.var);
         }
-        let cond = format!("(((ulong)({buf}) + {}ul * ({r})) & 15ul) == 0ul", 16 / por);
+        let ptr_cast = if cuda() { format!("(ulong)({buf})") } else { format!("(ulong)(const device void*)({buf})") };
+        let cond = format!("(({ptr_cast} + {}ul * ({r})) & 15ul) == 0ul", 16 / por);
         if !conds.contains(&cond) {
             conds.push(cond);
         }
@@ -2711,6 +2799,40 @@ fn lecturas_de_4(lines: &[String], spec: &Spec) -> Option<(Vec<String>, String)>
     antes.sort_by_key(|x| std::cmp::Reverse(x.0));
     for (i, l) in antes {
         out.insert(i, l);
+    }
+    // Al sustituir `buf[idx]` por `osir_l{n}.*`, los temporales enteros de índice
+    // pueden quedar sin leer solo en la rama vectorizada (y Metal usa `-Wall -Werror`).
+    loop {
+        let mut quitada = false;
+        let mut i = out.len();
+        while i > 0 {
+            i -= 1;
+            let trimmed = out[i].trim();
+            let Some(rest) = trimmed.strip_prefix("const ").and_then(|s| s.strip_suffix(';')) else { continue };
+            let Some((ty, rest)) = rest.split_once(' ') else { continue };
+            if !matches!(ty, "uint" | "ulong" | "int" | "long") {
+                continue;
+            }
+            let Some((var, rhs)) = rest.split_once('=') else { continue };
+            let (var, rhs) = (var.trim(), rhs.trim());
+            if rhs.starts_with('=') {
+                continue;
+            }
+            if !var.strip_prefix('t').is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())) {
+                continue;
+            }
+            if rhs.contains("sub") || rhs.contains("atomic_") || rhs.contains("trap") || rhs.contains("osir_lee") || rhs.contains("osir_shfl") {
+                continue;
+            }
+            let usado = out.iter().enumerate().any(|(j, l)| j != i && l.split(|c: char| !is_ident(c)).any(|w| w == var));
+            if !usado {
+                out.remove(i);
+                quitada = true;
+            }
+        }
+        if !quitada {
+            break;
+        }
     }
     Some((out, conds.join(" && ")))
 }
@@ -2774,6 +2896,7 @@ impl<'a> KernelBuilder<'a> {
             vueltas: 1,
             lanes: false,
             wide: false,
+            wide_f32: false,
             inline_depth: 0,
             dados: HashMap::new(),
             leidos: None,
@@ -2824,7 +2947,7 @@ impl<'a> KernelBuilder<'a> {
         if let Some(r) = sp.restos.get(v) {
             return Some(r.clone());
         }
-        (!temporales(v).any(|k| k > sp.desde)).then(|| (format!("((ulong)({v}))"), 0))
+        (!temporales(v).any(|k| k > sp.desde_resto)).then(|| (format!("((ulong)({v}))"), 0))
     }
 
     /// Apunta la suma de una constante y el resto del resultado `r` de una primitiva entera cuya
@@ -3048,10 +3171,18 @@ impl<'a> KernelBuilder<'a> {
                 ("eq" | "ne" | "lt" | "le" | "gt" | "ge", [a, b]) => format!("({a} {} {b})", cmp_sym(f)),
                 ("min", [a, b]) => fmin_expr(a, b, false),
                 ("max", [a, b]) => fmin_expr(a, b, true),
-                ("sqrt", [a]) => format!("precise::sqrt({a})"),
+                // Evita que Metal estreche `precise::sqrt(float(h))` a `half`.
+                ("sqrt", [a]) => format!("precise::sqrt({})", self.opaque(a, "float")),
                 ("floor" | "ceil", [a]) => format!("{f}({a})"),
                 _ => format!("osir_{f}({}, sub)", args.join(", ")),
             };
+        }
+        if f == "sqrt"
+            && let [a] = args
+        {
+            // Evita que Metal estreche `sqrt(float(h))` a `half` incluso si el cast no llevó `osir_z`.
+            let ao = self.opaque(a, "float");
+            return format!("osir_sqrt({ao}, sub)");
         }
         format!("osir_{f}({}, sub)", args.join(", "))
     }
@@ -3067,6 +3198,11 @@ impl<'a> KernelBuilder<'a> {
             "half" => format!("as_type<half>(static_cast<ushort>(as_type<ushort>({v}) | static_cast<ushort>(osir_z)))"),
             _ => format!("as_type<float>(as_type<uint>({v}) | osir_z)"),
         }
+    }
+
+    /// `v | osir_z` solo cuando la semántica pide IEEE 754 estricto.
+    fn opaque_if(&mut self, strict: bool, v: &str, t: &str) -> String {
+        if strict { self.opaque(v, t) } else { v.to_string() }
     }
 
     /// `v | osir_z` para un entero de tipo `t`: el mismo valor, pero opaco para el
@@ -3125,22 +3261,38 @@ impl<'a> KernelBuilder<'a> {
         let cuerpo = self.lines.join("\n");
         let escritos = bufs.iter().filter(|b| matches!(b, MetalBuffer::Slice { write: true, .. })).count();
         let atomicas = cuerpo.matches("atomic_").count() - cuerpo.matches("atomic_fetch_or_explicit(trap").count();
-        let sin_sobras = if cuda() || self.wide || !cuerpo.contains("for (") { None } else { granos::sin_sobras(&cuerpo, &self.capturas_f32()) };
+        let ancho_f32 = self.wide_f32 && self.lanes;
+        let sin_sobras = if cuda() || self.wide || ancho_f32 || !cuerpo.contains("for (") { None } else { granos::sin_sobras(&cuerpo, &self.capturas_f32()) };
         if cuda()
             || self.wide
             || !(cuerpo.contains("osir_fma(") && cuerpo.contains("for (") || sin_sobras.is_some())
             || escritos != 1
             || cuerpo.matches("out_buf").count() != 1
             || atomicas != 0
-            || cuerpo.contains("threadgroup")
+            || (!ancho_f32 && cuerpo.contains("threadgroup"))
         {
             return format!("\t{{\n{cuerpo}\n\t}}\n");
         }
-        // Los hilos de un grupo SIMD que hacen la misma fila se cruzan sumas: la repiten todos.
+        // Los hilos de un grupo SIMD (o de ocho grupos en `wide_f32`) que hacen la misma fila
+        // se cruzan sumas: la repiten todos.
         let (antes, primera, mal) = match sin_sobras {
             Some((c, duda)) => ("\tuint osir_leido = 0xffffffffu;\n", c, duda),
             None => ("", cuerpo.clone(), "sub != 0u".to_string()),
         };
+        if ancho_f32 {
+            // La barrera sobre `osir_dudas` garantiza que los ocho grupos SIMD ya leyeron
+            // `osir_partial` de la primera pasada antes de entrar en la segunda.
+            return format!(
+                "{antes}\t{{\n{}\n\t}}\n\
+                 \tconst uint osir_duda_sg = simd_any({mal}) ? 1u : 0u;\n\
+                 \tif ((osir_lane & 31u) == 0u) osir_dudas[osir_lane / 32u] = osir_duda_sg;\n\
+                 \tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+                 \tconst bool osir_hay_duda = (osir_dudas[0] | osir_dudas[1] | osir_dudas[2] | osir_dudas[3] | osir_dudas[4] | osir_dudas[5] | osir_dudas[6] | osir_dudas[7]) != 0u;\n\
+                 \tif (osir_hay_duda) {{ // otra vez, con la comprobación exacta\n\t\tsub = 0u;\n{}\n\t}}\n",
+                primera.replace("osir_fma(", "osir_fma_d("),
+                cuerpo.replace("osir_fma(", "osir_fma_x("),
+            );
+        }
         let duda = if self.lanes { format!("simd_any({mal})") } else { mal };
         format!(
             "{antes}\t{{\n{}\n\t}}\n\tif ({duda}) {{ // otra vez, con la comprobación exacta\n\t\tsub = 0u;\n{}\n\t}}\n",
@@ -3752,6 +3904,16 @@ impl<'a> KernelBuilder<'a> {
                     if let Some((e, m)) = self.resto(&v) {
                         self.pon_resto(&r, e, m);
                     }
+                    // Al ensanchar un entero sin signo acotado, el valor no cambia:
+                    // conservamos la raíz de `sumas` para que `cast<u64>(xj)` y
+                    // `cast<u64>(xj + c)` compartan grupo en `lecturas_de_4`.
+                    if let Some((false, src_w, _)) = int_parts(&src)
+                        && w > src_w
+                        && let Some(sp) = self.spec.as_mut()
+                    {
+                        let (raiz, c) = sp.sumas.get(&v).cloned().unwrap_or((v.clone(), 0));
+                        sp.sumas.insert(r, (raiz, c));
+                    }
                 }
             }
             NodeKind::PrimOp { name, sem, args } => {
@@ -3932,8 +4094,8 @@ impl<'a> KernelBuilder<'a> {
         // Cada carril recorre una progresión con paso 32 o 256: el hilo `osir_lane` suma los
         // índices start+lane, start+lane+paso, ... Se combina primero dentro del grupo SIMD y al
         // final con `init`. Los hilos contiguos leen direcciones contiguas.
-        let lanes = reparte && partes.is_none() && fold_reads_contiguous(self.m, body, idx_var, self.wide);
-        let step = if self.wide { 256 } else { 32 };
+        let lanes = reparte && partes.is_none() && fold_reads_contiguous(self.m, body, idx_var, self.wide || self.wide_f32);
+        let step = if self.wide || self.wide_f32 { 256 } else { 32 };
         let envuelve = it == "ulong" && self.spec.is_none();
         // Los carriles y las partes empiezan en la identidad; el recorrido de un solo hilo, en `init`.
         let desde_0 = lanes || partes.is_some_and(|p| p.s > 1) || matches!(iv, "0.0f" | "-0.0f") || self.enteros.contains(iv);
@@ -3950,7 +4112,7 @@ impl<'a> KernelBuilder<'a> {
             if it == "ulong" && ct == "ulong" {
                 self.guarda(format!("((ulong)({ev})) <= 0x8000000000000000ul"));
             }
-            if self.vueltas > 1 && !self.wide && self.spec.is_some() && lee_seguido(self.m, body, idx_var) {
+            if self.vueltas > 1 && !self.wide && !self.wide_f32 && self.spec.is_some() && lee_seguido(self.m, body, idx_var) {
                 let mas = 32 * (self.vueltas - 1);
                 self.push(format!("{ct} {c} = ({ct})({sv}) + osir_lane;"));
                 self.push(format!("for (; {c} < ({ct})({ev}) && ({ct})({ev}) - {c} > {mas}{n}; {c} += {}{n}) {{", mas + 32));
@@ -4046,6 +4208,18 @@ impl<'a> KernelBuilder<'a> {
             for distance in [4, 2, 1] {
                 self.push(format!("{acc} += as_type<ulong>(osir_shfl_xor(as_type<uint2>({acc}), {distance}u));"));
             }
+        } else if self.wide_f32 {
+            // Ocho líderes publican sumas parciales `f32`. Cada subgrupo de
+            // ocho carriles reconstruye la misma suma antes de aplicar init.
+            self.push(format!("if ((osir_lane & 31u) == 0u) osir_partial[osir_lane / 32u] = {acc};"));
+            self.push("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push(format!("{acc} = osir_partial[osir_lane & 7u];"));
+            for distance in [4, 2, 1] {
+                let other = self.fresh();
+                self.push(format!("const {at} {other} = osir_shfl_xor({acc}, {distance}u);"));
+                let comb = self.reduce_step(op, acc_ty, acc, &other)?;
+                self.push(format!("{acc} = {comb};"));
+            }
         }
         let comb = self.reduce_step(op, acc_ty, iv, acc)?;
         self.push(format!("{acc} = {comb};"));
@@ -4138,8 +4312,7 @@ impl<'a> KernelBuilder<'a> {
         // reparto por carriles); dentro del `if` van un tabulador más adentro.
         let inner = format!("\t{}", self.ind());
         let sangra = |v: Vec<String>| v.into_iter().map(|l| format!("\t{l}")).collect::<Vec<_>>();
-        // Solo en CUDA: en Metal está sin medir.
-        let de_4 = if cuda() { lecturas_de_4(&lineas_rapidas, &spec) } else { None };
+        let de_4 = lecturas_de_4(&lineas_rapidas, &spec);
         let (lineas_rapidas, lineas_lentas) = (sangra(lineas_rapidas), sangra(lineas_lentas));
         let mut guardas = vec![format!("((ulong)({ev})) > ((ulong)({sv}))")];
         guardas.extend(spec.guardas);
@@ -4435,8 +4608,11 @@ impl<'a> KernelBuilder<'a> {
             return Some(Ok(e));
         }
         Some(Ok(match (op, v) {
-            // Divisor opaco: con una constante, Metal multiplica por la inversa en `half`.
-            ("div", [a, b]) if !f32 => format!("({a} / {})", self.opaque(b, "half")),
+            // Divisor opaco en `ieee754` o `reassoc(ulp < 2)`: con una constante, Metal multiplica por la inversa en `half`.
+            ("div", [a, b]) if !f32 => {
+                let strict = sem == FloatSem::Ieee754 || matches!(sem, FloatSem::Reassoc { ulp } if ulp < 2);
+                format!("({a} / {})", self.opaque_if(strict, b, "half"))
+            }
             ("add" | "sub" | "mul" | "div", [a, b]) => format!("({a} {} {b})", arith_sym(op)),
             // `fmod` de C es exacto y conserva el signo de `a` en el cero.
             ("rem", [a, b]) if double => format!("fmod({a}, {b})"),
@@ -4596,10 +4772,20 @@ impl<'a> KernelBuilder<'a> {
                 let k = match sem {
                     IntSem::Wrap => {
                         let ut = int_msl(false, bits);
-                        self.tmp(
-                            "uint",
-                            format!("static_cast<uint>(static_cast<{ut}>({b}) % static_cast<{ut}>({bits}))"),
-                        )
+                        // Si el desplazamiento es un literal entero, plegar el módulo para no emitir `% bits` en cada iteración.
+                        if let Some(n) = b
+                            .strip_prefix("static_cast<")
+                            .and_then(|s| s.split_once(">("))
+                            .and_then(|(ty, r)| (ty == t).then(|| r.strip_suffix("ul)")).flatten())
+                            .and_then(|v| v.parse::<u64>().ok())
+                        {
+                            format!("{}u", n % u64::from(bits))
+                        } else {
+                            self.tmp(
+                                "uint",
+                                format!("static_cast<uint>(static_cast<{ut}>({b}) % static_cast<{ut}>({bits}))"),
+                            )
+                        }
                     }
                     IntSem::Trap => {
                         let bad = if signed {
@@ -4689,7 +4875,7 @@ impl<'a> KernelBuilder<'a> {
             (TypeExpr::Int { .. }, TypeExpr::Float { width: FloatWidth::F16, .. }) => {
                 // Hasta 2^24 el paso por `float` es exacto; por encima los dos dan ±inf.
                 let f = self.tmp("float", format!("static_cast<float>({v})"));
-                format!("static_cast<half>({})", self.opaque(&f, "float"))
+                format!("static_cast<half>({})", self.opaque_if(is_ieee_float(dst), &f, "float"))
             }
             (TypeExpr::Int { .. }, TypeExpr::Float { .. }) => {
                 let e = format!("static_cast<{dt}>({v})");
@@ -4727,14 +4913,23 @@ impl<'a> KernelBuilder<'a> {
             }
             (TypeExpr::Float { .. }, TypeExpr::Float { .. }) if st == dt => v.to_string(),
             (TypeExpr::Float { .. }, TypeExpr::Float { width: FloatWidth::F16, .. }) => {
-                format!("static_cast<half>({})", self.opaque(v, "float"))
+                let strict = is_ieee_float(src) || is_ieee_float(dst);
+                format!("static_cast<half>({})", self.opaque_if(strict, v, "float"))
             }
             (TypeExpr::Float { width: FloatWidth::F16, .. }, TypeExpr::Float { .. }) => {
+                // `f32_en_registros` (metal/bloques/registros.rs) emite `precise::sqrt` sin `osir_z`;
+                // mantenemos la barrera en `ieee754` o dentro de `par_blocks`, y propagamos `de_half` en el resto.
                 let e = format!("static_cast<{dt}>({v})");
                 if !cuda() && is_f32(dst) {
-                    self.de_half.insert(e.clone());
+                    if is_ieee_float(dst) || self.bloques.is_some() {
+                        self.opaque(&e, "float")
+                    } else {
+                        self.de_half.insert(e.clone());
+                        e
+                    }
+                } else {
+                    e
                 }
-                e
             }
             (TypeExpr::Float { .. }, TypeExpr::Float { .. }) => format!("static_cast<{dt}>({v})"),
             (TypeExpr::Named(a), TypeExpr::Named(b)) if a == b => v.to_string(),
@@ -4835,5 +5030,483 @@ fn node_kind_name(k: &NodeKind) -> &'static str {
         NodeKind::Io { .. } => "io",
         NodeKind::Call { .. } => "call",
         NodeKind::Cast { .. } => "cast",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_kb<'a>(
+        m: &'a Module,
+        outer: &'a HashMap<String, TypeExpr>,
+        records: &'a RefCell<BTreeSet<String>>,
+    ) -> KernelBuilder<'a> {
+        KernelBuilder::new(m, "prueba", outer, records)
+    }
+
+    #[test]
+    fn c01_opaco_endurecido_en_metal() {
+        let m = Module::new("t".to_string(), 1);
+        let outer = HashMap::new();
+        let records = RefCell::new(BTreeSet::new());
+        let f16_ieee = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Ieee754 };
+        let f16_re1 = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Reassoc { ulp: 1 } };
+        let f16_re2 = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Reassoc { ulp: 2 } };
+        let f16_re4 = TypeExpr::Float { width: FloatWidth::F16, sem: FloatSem::Reassoc { ulp: 4 } };
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let f32_ap = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Approx { eps: 1e-4 } };
+        let u32_t = TypeExpr::Int { signed: false, width: IntWidth::W32, sem: IntSem::Wrap };
+        let args = vec!["a".to_string(), "b".to_string()];
+
+        // Sin `osir_z` ni `volatile uint osir_zv` cuando la semántica lo permite.
+        let mut kb = mk_kb(&m, &outer, &records);
+        assert_eq!(kb.cast("h", &f16_ieee, &f32_re).unwrap(), "static_cast<float>(h)");
+        assert_eq!(kb.cast("h", &f16_ieee, &f32_ap).unwrap(), "static_cast<float>(h)");
+        assert_eq!(kb.cast("x", &f32_re, &f16_re4).unwrap(), "static_cast<half>(x)");
+        assert!(!kb.cast("u", &u32_t, &f16_re4).unwrap().contains("osir_z"));
+        assert_eq!(kb.float_op("div", FloatSem::Reassoc { ulp: 2 }, &f16_re2, &args).unwrap().unwrap(), "(a / b)");
+        assert!(!kb.opaque);
+        assert!(!kb.subn_wrap("\t").0.contains("osir_zv"));
+
+        // Casos que deben conservar `osir_z` para no estrechar ni perder exactitud.
+        for expr in [
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.cast("h", &f16_ieee, &f32_ieee).unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.cast("x", &f32_ieee, &f16_re4).unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.cast("x", &f32_re, &f16_ieee).unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.cast("u", &u32_t, &f16_ieee).unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.float_op("div", FloatSem::Ieee754, &f16_ieee, &args).unwrap().unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.float_op("div", FloatSem::Reassoc { ulp: 1 }, &f16_re1, &args).unwrap().unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.float_op("rem", FloatSem::Reassoc { ulp: 4 }, &f16_re4, &args).unwrap().unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.float_op("rem", FloatSem::Ieee754, &f16_ieee, &args).unwrap().unwrap();
+                assert!(k.opaque);
+                e
+            },
+            {
+                let mut k = mk_kb(&m, &outer, &records);
+                let e = k.f32_call("sqrt", &["x"]);
+                assert!(k.opaque);
+                assert!(k.subn_wrap("\t").0.contains("volatile uint osir_zv = 0u;"));
+                e
+            },
+        ] {
+            assert!(expr.contains("osir_z"), "{expr}");
+        }
+
+        // En CUDA, `sqrt` no añade `osir_z`.
+        let _cuda = CudaGuard::new();
+        let mut kc = mk_kb(&m, &outer, &records);
+        assert_eq!(kc.f32_call("sqrt", &["x"]), "sqrt(x)");
+        assert!(!kc.opaque);
+    }
+
+    fn emitir_row_inv_prueba(fn_name: &str, dos_slices: bool) -> Suelto {
+        let sp = Span::default();
+        let var = |s: &str| Expr::Var(s.to_string());
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let u32_t = TypeExpr::Int { signed: false, width: IntWidth::W32, sem: IntSem::Wrap };
+        let u64_t = TypeExpr::u64_wrap();
+        let sem_re = OpSem::Float(FloatSem::Reassoc { ulp: 4 });
+        let sem_u32 = OpSem::Int(IntSem::Wrap);
+        let mk_sl = |reg: &str, cap, elem: TypeExpr| TypeExpr::Slice {
+            region: reg.into(),
+            cap,
+            elem: Box::new(elem),
+        };
+        let mut m = Module::new("prueba_wide".to_string(), 1);
+        let mut fnodes = Vec::new();
+        let xi = m.alloc_node(Node {
+            bindings: vec!["xi".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.add".into(),
+                sem: Some(sem_u32.clone()),
+                args: vec![var("xb"), var("i")],
+            },
+            span: sp,
+        });
+        fnodes.push(xi);
+        let xi64 = m.alloc_node(Node {
+            bindings: vec!["xi64".into()],
+            kind: NodeKind::Cast { target_ty: u64_t.clone(), value: var("xi") },
+            span: sp,
+        });
+        fnodes.push(xi64);
+        let xidx = Expr::Index(Box::new(var("x")), Box::new(var("xi64")));
+        let xv = m.alloc_node(Node {
+            bindings: vec!["xv".into()],
+            kind: NodeKind::Cast { target_ty: f32_re.clone(), value: xidx },
+            span: sp,
+        });
+        fnodes.push(xv);
+        let otro = if dos_slices {
+            let yidx = Expr::Index(Box::new(var("w")), Box::new(var("xi64")));
+            let wv = m.alloc_node(Node {
+                bindings: vec!["wv".into()],
+                kind: NodeKind::Cast { target_ty: f32_re.clone(), value: yidx },
+                span: sp,
+            });
+            fnodes.push(wv);
+            var("wv")
+        } else {
+            var("xv")
+        };
+        let prod = m.alloc_node(Node {
+            bindings: vec!["sq".into()],
+            kind: NodeKind::PrimOp {
+                name: "f32.mul".into(),
+                sem: Some(sem_re),
+                args: vec![var("xv"), otro],
+            },
+            span: sp,
+        });
+        fnodes.push(prod);
+        let fold_body = m.alloc_region(Region {
+            nodes: fnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("sq"))]),
+            term_at: WrittenAt::default(),
+        });
+        let h32 = m.alloc_node(Node {
+            bindings: vec!["h32".into()],
+            kind: NodeKind::Cast { target_ty: u32_t.clone(), value: var("h") },
+            span: sp,
+        });
+        let xb = m.alloc_node(Node {
+            bindings: vec!["xb".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.mul".into(),
+                sem: Some(sem_u32),
+                args: vec![var("h32"), var("st32")],
+            },
+            span: sp,
+        });
+        let fold = m.alloc_node(Node {
+            bindings: vec!["ss".into()],
+            kind: NodeKind::Fold {
+                op: ReduceOp::Add,
+                acc_ty: f32_re.clone(),
+                start: Expr::Lit(Literal::UInt(0), Some(u32_t.clone())),
+                end: var("d32"),
+                init: Expr::Lit(Literal::Float(0.0), Some(f32_re)),
+                idx_var: "i".into(),
+                body: fold_body,
+                lend: Vec::new(),
+            },
+            span: sp,
+        });
+        let s = m.alloc_node(Node {
+            bindings: vec!["s".into()],
+            kind: NodeKind::Cast { target_ty: f32_ieee.clone(), value: var("ss") },
+            span: sp,
+        });
+        let par_body = m.alloc_region(Region {
+            nodes: vec![h32, xb, fold, s],
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("s"))]),
+            term_at: WrittenAt::default(),
+        });
+        let fn_body = m.alloc_region(Region {
+            nodes: Vec::new(),
+            hints: Vec::new(),
+            term: Terminator::Return(vec![var("sr")]),
+            term_at: WrittenAt::default(),
+        });
+        let mut params = vec![
+            ("x".into(), mk_sl("RX", CapMode::Shr, f32_ieee.clone())),
+            ("r".into(), mk_sl("RR", CapMode::Mut, f32_ieee.clone())),
+            ("d32".into(), u32_t.clone()),
+            ("st32".into(), u32_t),
+            ("sr".into(), TypeExpr::StateToken("RR".into())),
+        ];
+        let mut region_params = vec!["RX".into(), "RR".into()];
+        if dos_slices {
+            params.push(("w".into(), mk_sl("RW", CapMode::Shr, f32_ieee)));
+            region_params.push("RW".into());
+        }
+        let types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+        m.functions.push(FnDecl {
+            name: fn_name.into(),
+            region_params,
+            params,
+            returns: vec![(None, TypeExpr::StateToken("RR".into()))],
+            where_clauses: Vec::new(),
+            body: fn_body,
+            span: sp,
+        });
+        let out_expr = var("r");
+        ranged_loop(&m, &m.functions[0], LoopKind::For, None, &out_expr, "h", par_body, &types, Hilos::Carriles)
+            .expect("debe bajar par_for a Metal")
+    }
+
+    #[test]
+    fn c07_wide_f32_solo_ancho_y_un_slice() {
+        let ancho = emitir_row_inv_prueba("q35_row_inv_ancho", false);
+        assert_eq!(ancho.lanes, 256);
+        assert!(ancho.src.contains("// osir-lanes 256"), "{}", ancho.src);
+        assert!(ancho.src.contains("threadgroup float osir_partial[8];"), "{}", ancho.src);
+        assert!(ancho.src.contains("threadgroup uint osir_dudas[8];"), "{}", ancho.src);
+        assert!(ancho.src.contains("const bool osir_hay_duda ="), "{}", ancho.src);
+        assert!(ancho.src.contains("if (osir_hay_duda)"), "{}", ancho.src);
+        assert!(ancho.src.contains("= osir_fma_d("), "{}", ancho.src);
+        assert!(ancho.src.contains("= osir_fma_x("), "{}", ancho.src);
+        assert!(ancho.src.contains("+= 256"), "{}", ancho.src);
+        assert!(
+            !ancho.src.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)),
+            "no se admiten caracteres cirílicos"
+        );
+
+        let dos = emitir_row_inv_prueba("dot_ancho", true);
+        assert_eq!(dos.lanes, 32);
+        assert!(dos.src.contains("// osir-lanes 32"), "{}", dos.src);
+        assert!(!dos.src.contains("osir_partial"), "{}", dos.src);
+        assert!(!dos.src.contains("osir_dudas"), "{}", dos.src);
+
+        let normal = emitir_row_inv_prueba("q35_row_inv", false);
+        assert_eq!(normal.lanes, 32);
+        assert!(normal.src.contains("// osir-lanes 32"), "{}", normal.src);
+        assert!(!normal.src.contains("osir_partial"), "{}", normal.src);
+        assert!(!normal.src.contains("osir_dudas"), "{}", normal.src);
+    }
+
+    #[test]
+    fn l10_metal_lee4_y_cast_u32_a_u64() {
+        let sp = Span::default();
+        let var = |s: &str| Expr::Var(s.to_string());
+        let f32_ieee = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Ieee754 };
+        let f32_re = TypeExpr::Float { width: FloatWidth::F32, sem: FloatSem::Reassoc { ulp: 4 } };
+        let u32_t = TypeExpr::Int { signed: false, width: IntWidth::W32, sem: IntSem::Wrap };
+        let u64_t = TypeExpr::u64_wrap();
+        let sem_re = OpSem::Float(FloatSem::Reassoc { ulp: 4 });
+        let sem_u32 = OpSem::Int(IntSem::Wrap);
+        let mk_sl = |reg: &str, cap, elem: TypeExpr| TypeExpr::Slice {
+            region: reg.into(),
+            cap,
+            elem: Box::new(elem),
+        };
+        let mut m = Module::new("prueba_l10_metal".to_string(), 1);
+        let mut fnodes = Vec::new();
+        let j4 = m.alloc_node(Node {
+            bindings: vec!["j4".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.shl".into(),
+                sem: Some(sem_u32.clone()),
+                args: vec![var("i"), Expr::Lit(Literal::UInt(2), Some(u32_t.clone()))],
+            },
+            span: sp,
+        });
+        fnodes.push(j4);
+        let xj = m.alloc_node(Node {
+            bindings: vec!["xj".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.add".into(),
+                sem: Some(sem_u32.clone()),
+                args: vec![var("xb"), var("j4")],
+            },
+            span: sp,
+        });
+        fnodes.push(xj);
+        let yi = m.alloc_node(Node {
+            bindings: vec!["yi".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.add".into(),
+                sem: Some(sem_u32.clone()),
+                args: vec![var("xb"), var("i")],
+            },
+            span: sp,
+        });
+        fnodes.push(yi);
+        let yi64 = m.alloc_node(Node {
+            bindings: vec!["yi64".into()],
+            kind: NodeKind::Cast { target_ty: u64_t.clone(), value: var("yi") },
+            span: sp,
+        });
+        fnodes.push(yi64);
+        let yv = m.alloc_node(Node {
+            bindings: vec!["yv".into()],
+            kind: NodeKind::Cast {
+                target_ty: f32_re.clone(),
+                value: Expr::Index(Box::new(var("y")), Box::new(var("yi64"))),
+            },
+            span: sp,
+        });
+        fnodes.push(yv);
+        let mut acc = "init".to_string();
+        for c in 0u64..4 {
+            let idx_name = if c == 0 {
+                "xj".to_string()
+            } else {
+                let n = format!("xi{c}");
+                let nid = m.alloc_node(Node {
+                    bindings: vec![n.clone()],
+                    kind: NodeKind::PrimOp {
+                        name: "u32.add".into(),
+                        sem: Some(sem_u32.clone()),
+                        args: vec![var("xj"), Expr::Lit(Literal::UInt(c), Some(u32_t.clone()))],
+                    },
+                    span: sp,
+                });
+                fnodes.push(nid);
+                n
+            };
+            let idx64 = format!("xi64_{c}");
+            let cid = m.alloc_node(Node {
+                bindings: vec![idx64.clone()],
+                kind: NodeKind::Cast { target_ty: u64_t.clone(), value: var(&idx_name) },
+                span: sp,
+            });
+            fnodes.push(cid);
+            let xv = format!("xv{c}");
+            let vid = m.alloc_node(Node {
+                bindings: vec![xv.clone()],
+                kind: NodeKind::Cast {
+                    target_ty: f32_re.clone(),
+                    value: Expr::Index(Box::new(var("x")), Box::new(var(&idx64))),
+                },
+                span: sp,
+            });
+            fnodes.push(vid);
+            if c == 0 {
+                acc = xv;
+            } else {
+                let sum = format!("sum{c}");
+                let sid = m.alloc_node(Node {
+                    bindings: vec![sum.clone()],
+                    kind: NodeKind::PrimOp {
+                        name: "f32.add".into(),
+                        sem: Some(sem_re.clone()),
+                        args: vec![var(&acc), var(&xv)],
+                    },
+                    span: sp,
+                });
+                fnodes.push(sid);
+                acc = sum;
+            }
+        }
+        let prod = m.alloc_node(Node {
+            bindings: vec!["prod".into()],
+            kind: NodeKind::PrimOp {
+                name: "f32.mul".into(),
+                sem: Some(sem_re.clone()),
+                args: vec![var(&acc), var("yv")],
+            },
+            span: sp,
+        });
+        fnodes.push(prod);
+        let fold_body = m.alloc_region(Region {
+            nodes: fnodes,
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("prod"))]),
+            term_at: WrittenAt::default(),
+        });
+        let h32 = m.alloc_node(Node {
+            bindings: vec!["h32".into()],
+            kind: NodeKind::Cast { target_ty: u32_t.clone(), value: var("h") },
+            span: sp,
+        });
+        let xb = m.alloc_node(Node {
+            bindings: vec!["xb".into()],
+            kind: NodeKind::PrimOp {
+                name: "u32.mul".into(),
+                sem: Some(sem_u32),
+                args: vec![var("h32"), var("st32")],
+            },
+            span: sp,
+        });
+        let fold = m.alloc_node(Node {
+            bindings: vec!["ss".into()],
+            kind: NodeKind::Fold {
+                op: ReduceOp::Add,
+                acc_ty: f32_re.clone(),
+                start: Expr::Lit(Literal::UInt(0), Some(u32_t.clone())),
+                end: var("d32"),
+                init: Expr::Lit(Literal::Float(0.0), Some(f32_re)),
+                idx_var: "i".into(),
+                body: fold_body,
+                lend: Vec::new(),
+            },
+            span: sp,
+        });
+        let s = m.alloc_node(Node {
+            bindings: vec!["s".into()],
+            kind: NodeKind::Cast { target_ty: f32_ieee.clone(), value: var("ss") },
+            span: sp,
+        });
+        let par_body = m.alloc_region(Region {
+            nodes: vec![h32, xb, fold, s],
+            hints: Vec::new(),
+            term: Terminator::Yield(vec![(None, var("s"))]),
+            term_at: WrittenAt::default(),
+        });
+        let fn_body = m.alloc_region(Region {
+            nodes: Vec::new(),
+            hints: Vec::new(),
+            term: Terminator::Return(vec![var("sr")]),
+            term_at: WrittenAt::default(),
+        });
+        let params = vec![
+            ("x".into(), mk_sl("RX", CapMode::Shr, f32_ieee.clone())),
+            ("y".into(), mk_sl("RY", CapMode::Shr, f32_ieee.clone())),
+            ("r".into(), mk_sl("RR", CapMode::Mut, f32_ieee)),
+            ("d32".into(), u32_t.clone()),
+            ("st32".into(), u32_t),
+            ("sr".into(), TypeExpr::StateToken("RR".into())),
+        ];
+        let types: HashMap<String, TypeExpr> = params.iter().cloned().collect();
+        m.functions.push(FnDecl {
+            name: "vec4_u32_metal".into(),
+            region_params: vec!["RX".into(), "RY".into(), "RR".into()],
+            params,
+            returns: vec![(None, TypeExpr::StateToken("RR".into()))],
+            where_clauses: Vec::new(),
+            body: fn_body,
+            span: sp,
+        });
+        let out = ranged_loop(&m, &m.functions[0], LoopKind::For, None, &var("r"), "h", par_body, &types, Hilos::Carriles)
+            .expect("debe bajar par_for vectorizado a Metal");
+        assert!(out.src.contains("OSIR_LEE_METAL"), "{}", out.src);
+        assert!(out.src.contains("osir_lee4("), "{}", out.src);
+        assert!(out.src.contains("(((ulong)(const device void*)(sl1)"), "{}", out.src);
+        assert!(out.src.contains("osir_l1.x") && out.src.contains("osir_l1.w"), "{}", out.src);
+        assert!(out.src.contains("osir_mag("), "{}", out.src);
+        assert!(!out.src.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "no se admiten caracteres cirílicos");
     }
 }
