@@ -15,8 +15,13 @@
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
-#if defined(__linux__)
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
 #include <sched.h>
+#endif
+#if defined(__linux__)
 #include <stdio.h>
 #endif
 #include <stdatomic.h>
@@ -24,22 +29,48 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+#define OSIR_CACHELINE 128
+#else
+#define OSIR_CACHELINE 64
+#endif
+
 #define OSIR_MAX_PARTS 64
 // A library called between operations of another CPU thread pool may
 // opt for a shorter wait. Preserve the default for consecutive OSIR calls.
 #ifndef OSIR_SPIN_ITERS
-#define OSIR_SPIN_ITERS (1 << 18)
+#define OSIR_SPIN_ITERS (1 << 12)
 #endif
-#define OSIR_SPIN_CONC (1 << 10)
+#ifndef OSIR_SPIN_CONC
+#define OSIR_SPIN_CONC (1 << 9)
+#endif
+
+#define OSIR_CLAIM_GEN_SHIFT 33
+#define OSIR_CLAIM_GEN_MASK (~((UINT64_C(1) << OSIR_CLAIM_GEN_SHIFT) - UINT64_C(1)))
+#define OSIR_CLAIM_DIRECT (UINT64_C(1) << 32)
 
 typedef void (*osir_par_worker_t)(int64_t start, int64_t end, void* ctx);
 typedef void (*osir_part_worker_t)(int64_t start, int64_t end, int64_t part, void* ctx);
 
 static inline void osir_cpu_relax(void) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__arm64__)
     __asm__ __volatile__("yield");
 #elif defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
+#endif
+}
+
+#if defined(__APPLE__)
+static _Thread_local int g_qos_set = 0;
+#endif
+
+static inline void osir_set_thread_qos(void) {
+#if defined(__APPLE__)
+    if (!g_qos_set) {
+        g_qos_set = 1;
+        // Mantiene los hilos de cómputo y envío a GPU en los núcleos P de Apple Silicon.
+        (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
 #endif
 }
 
@@ -53,10 +84,12 @@ typedef struct {
     int64_t chunk;
     _Atomic int64_t job_threads;
 
-    // Trabajo actual (`gen`) y reparto de sus particiones en una sola palabra atómica:
-    // bits 63..16 = generación del trabajo, 15..8 = número de particiones (<= 64),
-    // 7..0 = siguiente partición libre. Con el bit 15 activo, el byte inferior
-    // es la máscara de particiones pendientes (hasta ocho), sin la del llamador.
+    // Trabajo actual (`gen`) y reparto de sus particiones en palabras atómicas separadas
+    // por línea de caché (`OSIR_CACHELINE`) para evitar falso compartido entre núcleos.
+    // En `claim`: bits 63..33 = generación del trabajo (31 bits), bit 32 = modo directo.
+    // Con el bit 32 activo, bits 31..0 son la máscara de particiones pendientes (hasta
+    // 32), sin la del llamador; sin él, bits 15..8 = número de particiones (<= 64) y
+    // bits 7..0 = siguiente partición libre.
     // Un hilo solo reclama una partición si la palabra
     // es de *su* trabajo y quedan particiones, con un único CAS. Con el contador y el
     // número de particiones separados, un hilo que acababa un trabajo podía reclamar un
@@ -64,14 +97,10 @@ typedef struct {
     // ejecutaba una partición dos veces o con el contexto viejo, y el llamador volvía
     // antes de tiempo (test `runtime_pool_runs_each_part_once_across_jobs_of_different_sizes`).
     // Las escrituras del reparto no invalidan los datos de solo lectura.
-#if defined(__APPLE__) && defined(__aarch64__)
-    _Alignas(128) _Atomic uint64_t gen;
-#else
-    _Alignas(64) _Atomic uint64_t gen;
-#endif
-    _Atomic uint64_t claim;
-    _Atomic int64_t done;
-    atomic_flag busy;
+    _Alignas(OSIR_CACHELINE) _Atomic uint64_t gen;
+    _Alignas(OSIR_CACHELINE) _Atomic uint64_t claim;
+    _Alignas(OSIR_CACHELINE) _Atomic int64_t done;
+    _Alignas(OSIR_CACHELINE) atomic_flag busy;
 
     // Hilos dormidos en `cv`. El llamador solo toma `mu` si hay alguno: con los hilos
     // en *spin* (llamadas seguidas), publicar un trabajo no toca el mutex. Protocolo (tipo
@@ -82,9 +111,9 @@ typedef struct {
     // `pthread_cond_wait`), o el durmiente ve el trabajo nuevo y no se duerme. Un aviso
     // perdido tampoco daría un resultado incorrecto (el llamador ejecuta las particiones
     // que nadie reclama), solo un hilo menos hasta el trabajo siguiente.
+    _Alignas(OSIR_CACHELINE) _Atomic int sleepers;
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    _Atomic int sleepers;
     int64_t workers; // hilos del pool creados (sin contar el llamador)
 
     // Generación anterior al trabajo que creó cada hilo (la escribe el llamador antes de
@@ -123,6 +152,7 @@ static _Atomic int64_t g_active_threads = 0;
 static int64_t g_max_active_threads = 0; // 0 = sin límite (configurable con OSIR_MAX_ACTIVE_THREADS)
 
 static void osir_pools_init(void) {
+    osir_set_thread_qos();
     for (int k = 0; k < OSIR_MAX_POOLS; ++k) {
         pthread_mutex_init(&g_pools[k].mu, NULL);
         pthread_cond_init(&g_pools[k].cv, NULL);
@@ -138,25 +168,27 @@ static void osir_pools_init(void) {
 }
 
 static void osir_run_parts(osir_pool_t* pool, uint64_t gen, int64_t worker) {
-    const uint64_t tag = gen << 16;
+    const uint64_t tag = gen << OSIR_CLAIM_GEN_SHIFT;
     for (;;) {
         uint64_t cur = atomic_load_explicit(&pool->claim, memory_order_acquire);
         int64_t p;
         for (;;) {
-            if ((cur & ~(uint64_t)0xffff) != tag) {
+            if ((cur & OSIR_CLAIM_GEN_MASK) != tag) {
                 return; // ya es otro trabajo
             }
-            unsigned idx = cur & 0xff;
+            unsigned idx;
             uint64_t next;
-            if (cur & 0x8000) {
+            if (cur & OSIR_CLAIM_DIRECT) {
                 // Repetir el mismo tramo mantiene sus líneas en la caché del
                 // núcleo. Si ya lo atendió otro hilo, ayudar a los rezagados.
-                if (!idx) return;
-                unsigned own = worker < 8 ? (1u << worker) : 0;
-                idx = (idx & own) ? (unsigned)worker : (unsigned)__builtin_ctz(idx);
-                next = cur & ~(1ULL << idx);
+                uint32_t mask = (uint32_t)(cur & UINT32_C(0xffffffff));
+                if (!mask) return;
+                uint32_t own = (worker >= 0 && worker < 32) ? (1u << (unsigned)worker) : 0u;
+                idx = (mask & own) ? (unsigned)worker : (unsigned)__builtin_ctz(mask);
+                next = cur & ~(UINT64_C(1) << idx);
             } else {
-                if (idx >= ((cur >> 8) & 0xff)) return;
+                idx = (unsigned)(cur & 0xffu);
+                if (idx >= (unsigned)((cur >> 8) & 0xffu)) return;
                 next = cur + 1;
             }
             if (atomic_compare_exchange_weak_explicit(&pool->claim, &cur, next, memory_order_acq_rel,
@@ -184,13 +216,30 @@ static void* osir_worker_main(void* raw) {
     int64_t my_index = arg->idx; // 1..N (0 es el llamador)
     uint64_t seen = pool->worker_seen0[my_index];
     g_in_worker = 1;
+    osir_set_thread_qos();
     for (;;) {
-        int spins = 0;
+        uint32_t spins = 0;
         while (atomic_load_explicit(&pool->gen, memory_order_acquire) == seen) {
-            int spin_limit = atomic_load_explicit(&g_active_pools, memory_order_relaxed) > 1
-                ? OSIR_SPIN_CONC : OSIR_SPIN_ITERS;
+            uint32_t spin_limit = (uint32_t)(atomic_load_explicit(&g_active_pools, memory_order_relaxed) > 1
+                ? OSIR_SPIN_CONC : OSIR_SPIN_ITERS);
+            // Spin corto con retroceso progresivo antes de dormir en la variable de condición.
             if (++spins < spin_limit) {
-                osir_cpu_relax();
+                uint32_t q = spin_limit >> 2;
+                if (spins < q) {
+                    osir_cpu_relax();
+                } else if (spins < (q << 1)) {
+                    osir_cpu_relax();
+                    osir_cpu_relax();
+                } else {
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+                    if (spins == (q << 1)) {
+                        sched_yield();
+                    }
+#endif
+                    for (int i = 0; i < 4; ++i) {
+                        osir_cpu_relax();
+                    }
+                }
                 continue;
             }
             pthread_mutex_lock(&pool->mu);
@@ -382,6 +431,7 @@ static void osir_dispatch_placed(int64_t total, int64_t chunk, int64_t parts, in
         return;
     }
     pthread_once(&g_pools_once, osir_pools_init);
+    osir_set_thread_qos();
     int64_t reserved = 0;
     int64_t eff_threads = threads;
     if (g_max_active_threads > 0) {
@@ -447,11 +497,14 @@ static void osir_dispatch_placed(int64_t total, int64_t chunk, int64_t parts, in
     atomic_store_explicit(&pool->done, 0, memory_order_relaxed);
     // Solo el llamador que tiene `pool->busy` cambia `pool->gen`.
     uint64_t gen = atomic_load_explicit(&pool->gen, memory_order_relaxed) + 1;
-    // Con una partición por hilo el llamador puede empezar la primera
+    // Con una partición por hilo (hasta 32) el llamador empieza la primera
     // inmediatamente. Las demás siguen disponibles aunque falten hilos.
-    int direct = parts == eff_threads && parts <= 8;
-    uint64_t pending = direct ? 0x8000 | ((1ULL << parts) - 2) : (uint64_t)parts << 8;
-    atomic_store_explicit(&pool->claim, (gen << 16) | pending, memory_order_release);
+    int direct = parts == eff_threads && parts <= 32;
+    uint32_t direct_mask = direct
+        ? (uint32_t)(((UINT64_C(1) << (unsigned)parts) - UINT64_C(1)) & ~UINT64_C(1))
+        : 0u;
+    uint64_t pending = direct ? (OSIR_CLAIM_DIRECT | (uint64_t)direct_mask) : ((uint64_t)parts << 8);
+    atomic_store_explicit(&pool->claim, (gen << OSIR_CLAIM_GEN_SHIFT) | pending, memory_order_release);
     atomic_store_explicit(&pool->gen, gen, memory_order_seq_cst);
     if (atomic_load_explicit(&pool->sleepers, memory_order_seq_cst) > 0) {
         pthread_mutex_lock(&pool->mu);
@@ -463,8 +516,27 @@ static void osir_dispatch_placed(int64_t total, int64_t chunk, int64_t parts, in
     if (direct) fn(0, chunk, 0, ctx);
     osir_run_parts(pool, gen, 0);
     g_in_worker = 0;
+    // Espera girando con retroceso progresivo; solo cedemos el hilo si el retraso es largo
+    // para evitar llamadas continuas a swtch_pri/sched_yield en desequilibrios cortos.
+    uint32_t done_spins = 0;
     while (atomic_load_explicit(&pool->done, memory_order_acquire) < parts - direct) {
-        osir_cpu_relax();
+        ++done_spins;
+        if (done_spins < 1024u) {
+            osir_cpu_relax();
+        } else if (done_spins < 65536u) {
+            for (int i = 0; i < 4; ++i) {
+                osir_cpu_relax();
+            }
+        } else {
+            for (int i = 0; i < 8; ++i) {
+                osir_cpu_relax();
+            }
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+            if ((done_spins & 1023u) == 0u) {
+                sched_yield();
+            }
+#endif
+        }
     }
     atomic_fetch_sub_explicit(&g_active_pools, 1, memory_order_relaxed);
     if (reserved > 0) {
@@ -1328,13 +1400,14 @@ int64_t osir_rt_auto_parts(int64_t total, int64_t threads, int64_t grain,
 #define OSIR_SCRATCH_SLOTS 32
 #define OSIR_SCRATCH_MAX (128u * 1024u * 1024u)
 
+// Cada ranura ocupa su propia línea de caché para evitar falso compartido entre núcleos.
 typedef struct {
-    atomic_flag in_use;
+    _Alignas(OSIR_CACHELINE) atomic_flag in_use;
     _Atomic uintptr_t ptr;
     _Atomic size_t cap;
 } osir_scratch_slot_t;
 
-static _Alignas(64) osir_scratch_slot_t g_scratch[OSIR_SCRATCH_SLOTS];
+static _Alignas(OSIR_CACHELINE) osir_scratch_slot_t g_scratch[OSIR_SCRATCH_SLOTS];
 
 void* osir_rt_scratch_alloc(int64_t bytes) {
     size_t need = bytes <= 0 ? 64u : (size_t)bytes;
