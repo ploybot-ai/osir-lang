@@ -1,4 +1,4 @@
-# OSIR 1.1
+# OSIR 1.2
 
 **Write a numerical program once, inspect the compiler’s decisions and run it locally.** OSIR is a typed intermediate language for numerical kernels and inference. Its compiler checks memory regions, effects and numerical contracts. The included LLM server is itself written in OSIR.
 
@@ -8,7 +8,7 @@
 
 Try [distributed LoRA fine-tuning](examples/entrena/P2P.md) on a private network. One participant coordinates the run. Others can join, contribute compute and leave. Each needs the same training data and a machine capable of running the frozen base model. The [local recovery demo](examples/entrena/P2P.md#prueba-local-sin-descargar-pesos) generates a tiny model and checks the recovered state against a single-process run.
 
-[Download OSIR 1.1.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.1.0) or build from source. For a prebuilt package, unpack it and add its `bin` directory to your PATH.
+[Download OSIR 1.2.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.2.0) or build from source. For a prebuilt package, unpack it and add its `bin` directory to your PATH.
 
 ## Run your first program
 
@@ -33,14 +33,14 @@ Both return 430. To inspect how OSIR handles a tensor graph, try `osirc plan exa
 
 ## Import an ONNX model
 
-`osirc import-model` turns an ONNX graph into an OSIR module that you can read, compile and call from C, Python, Java or Rust. It covers 208 of the 209 current `ai.onnx` operators and does not need ONNX Runtime.
+`osirc import-model` turns an ONNX graph into an OSIR module that you can read, compile and call from C, Python, Java or Rust. It covers the 209 current `ai.onnx` operators, with some limits, and does not need ONNX Runtime.
 
 ```sh
 osirc import-model --shapes=auto --contract=reassoc --weights=model.safetensors model.onnx -o model.osir
 osirc build-lib model.osir -o libmodel.so
 ```
 
-Shapes are fixed at import time. Read the [guide and current limits](spec/onnx.md) (in Spanish) before relying on it. It needs version 1.1.0 or later.
+Shapes are fixed at import time. Read the [guide and current limits](spec/onnx.md) (in Spanish) before relying on it. `--simplify` removes channels that contribute nothing to the output. That option and `ImageDecoder` need version 1.2.0 or later.
 
 ## What you can run
 
@@ -48,6 +48,7 @@ Shapes are fixed at import time. Read the [guide and current limits](spec/onnx.m
 | --- | --- | --- |
 | Compiler and verifier | `osirc verify`, `build-exe`, `build-lib` | [Language v1](spec/osir-v1.md) and [optimization recipes](spec/recipes.md) |
 | ONNX importer | `osirc import-model` | [Import and compile a graph](spec/onnx.md) |
+| GPU kernels | `osirc emit-gpu --target=metal\|cuda\|webgpu\|spirv\|hip` | [Numerical rules on each GPU](spec/numeric-semantics.md) |
 | Interpreter | `osirc run` | [Interpreter and native fallback](spec/run.md) |
 | Native LLM runner and HTTP server | `osir-llm` | [Build and serve a model](engine/README.md) |
 | LZ4 and Zstandard | `lz4-osir`, `zstd-osir` | [Install the compression package](lib/compress/README.md) |

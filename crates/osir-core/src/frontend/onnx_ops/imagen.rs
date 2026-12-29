@@ -2,14 +2,17 @@
 //!
 //! `Resize` se hace eje a eje: qué píxeles pesan en cada uno de salida, y cuánto, se calcula al
 //! importar, porque las formas y las escalas ya se saben.
+//!
+//! Abrir una imagen (`ImageDecoder`) lo hace `lib/imagen`, que se copia entera en el módulo.
 
 use super::emite::{Ix, Tensor, Variable, producto};
-use super::expr::{Bin, Ex, Ty, fold, k, ki, lin, u};
+use super::expr::{Bin, Ex, Ty, fold, k, ki, lin, u, var};
 use super::forma::{clave, corta, expande, ordena_claves, recoge};
 use super::guion::{Guion, Mem};
 use super::mates as m;
-use super::modelo::Dt;
+use super::modelo::{Attr, Dt, Nodo};
 use super::{Cx, Hace, Op, R, Val, uno};
+use std::collections::BTreeMap;
 
 pub fn busca(op: &str) -> Option<Hace> {
     Some(match op {
@@ -19,6 +22,7 @@ pub fn busca(op: &str) -> Option<Hace> {
         "RoiAlign" => alinea,
         "MaxRoiPool" => maximos,
         "NonMaxSuppression" => cajas,
+        "ImageDecoder" => abre,
         _ => return None,
     })
 }
@@ -767,4 +771,81 @@ fn cajas(o: &mut Op) -> R<Vec<Val>> {
     let mut r = em.tensor(Dt::I64, vec![tope * filas, 3], f);
     r.var = Some(Variable { dim: 0, valor: total });
     uno(r)
+}
+
+// ----- Abrir imágenes ------------------------------------------------------------------------------
+
+/// `lib/imagen`: BMP, PNM, PNG, JPEG, WebP, JPEG 2000 y TIFF.
+const ABRE: [&str; 11] = [
+    include_str!("../../../../../lib/imagen/comun.osir"),
+    include_str!("../../../../../lib/imagen/sencillos.osir"),
+    include_str!("../../../../../lib/imagen/inflate.osir"),
+    include_str!("../../../../../lib/imagen/png.osir"),
+    include_str!("../../../../../lib/imagen/jpeg.osir"),
+    include_str!("../../../../../lib/imagen/webp_tablas.osir"),
+    include_str!("../../../../../lib/imagen/webp.osir"),
+    include_str!("../../../../../lib/imagen/vp8.osir"),
+    include_str!("../../../../../lib/imagen/jp2.osir"),
+    include_str!("../../../../../lib/imagen/tiff.osir"),
+    include_str!("../../../../../lib/imagen/abre.osir"),
+];
+
+/// Dónde va, entre los atributos, lo que se sabe de la salida: un hueco es -1. Ningún atributo de
+/// ONNX se llama así.
+const MIDE: &str = "\0mide";
+
+/// Los atributos de un `ImageDecoder`, con el nombre y las medidas que tiene que dar.
+pub fn declara(cx: &Cx, n: &Nodo) -> R<BTreeMap<String, Attr>> {
+    let mut a = n.attrs.clone();
+    let y = n.salidas.first().cloned().unwrap_or_default();
+    a.insert(MIDE.into(), Attr::Is(cx.declarada(&y)?.iter().map(|d| d.map_or(-1, |d| d as i64)).collect()));
+    a.insert("\0nombre".into(), Attr::S(y.into_bytes()));
+    Ok(a)
+}
+
+fn abre(o: &mut Op) -> R<Vec<Val>> {
+    let x = o.t(0)?;
+    if x.dt != Dt::U8 || x.r() != 1 {
+        return Err(o.falta(format!("lee los bytes de un fichero, uint8 en una dimensión, y le llega {} {:?}", x.dt.nombre(), x.forma)));
+    }
+    let modo = match o.texto("pixel_format", "RGB").as_str() {
+        "RGB" => 0,
+        "BGR" => 1,
+        "Grayscale" => 2,
+        m => return Err(o.falta(format!("`pixel_format` vale `{m}`, y solo hay RGB, BGR y Grayscale"))),
+    };
+    let canales = if modo == 2 { 1 } else { 3 };
+    let nombre = o.texto("\0nombre", "y");
+    let mide = o.ints(MIDE).unwrap_or_default();
+    let falta = || o.falta(format!("lo que mide la imagen se fija al importar: dilo con --shapes={nombre}:ALTOxANCHOx{canales}"));
+    let &[alto, ancho, c] = mide.as_slice() else {
+        return Err(if mide.is_empty() { falta() } else { o.falta(format!("`{nombre}` tiene que ser de alto x ancho x {canales}, y se declara de {} dimensiones", mide.len())) });
+    };
+    if c != -1 && c != canales {
+        return Err(o.falta(format!("`{nombre}` se declara de {c} canales y salen {canales}")));
+    }
+    if alto < 1 || ancho < 1 {
+        return Err(falta());
+    }
+    if o.cx.em.dentro() {
+        return Err(o.falta("solo se admite fuera de `If`, `Loop` y `Scan`: desde dentro no se puede decir si la imagen se abrió"));
+    }
+    let forma = vec![alto as u64, ancho as u64, canales as u64];
+    let n = super::modelo::elementos(&forma)?;
+    let em = &mut o.cx.em;
+    if x.n() == 0 {
+        o.cx.imagenes.push((nombre, [u(0), u(0)]));
+        return uno(em.vago(Dt::U8, forma, |_| k(Ty::U8, 0.0)));
+    }
+    em.plantilla("im_abre", |_| ABRE.iter().map(|t| t.split_once('\n').map_or("", |t| t.1).trim_start()).collect::<Vec<_>>().join("\n"));
+    let z = em.fija(&x);
+    let mut h = em.hueco(Ty::U8, n, None);
+    let extra = [modo, alto, ancho].map(|v| format!("{v}:u64<wrap>"));
+    let r = em.llama("im_abre", &[z], &extra, &mut [&mut h], 1, true);
+    let mide = var(Ty::U64, 0);
+    em.ata(mide, &r[0]);
+    let f = em.cierra(h);
+    let y = em.tensor(Dt::U8, forma, f);
+    o.cx.imagenes.push((nombre, [mide / u(1 << 32), mide % u(1 << 32)]));
+    uno(y)
 }

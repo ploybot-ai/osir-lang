@@ -26,7 +26,7 @@ use std::fmt::{self, Write};
 pub const CONFIG_VERSION: u64 = 1;
 
 /// Destinos de `machine.target`: los mismos que `--target`.
-pub const TARGETS: &[&str] = &["cpu", "wasm32", "metal", "ptx", "wgsl", "spirv", "auto"];
+pub const TARGETS: &[&str] = &["cpu", "wasm32", "metal", "ptx", "wgsl", "spirv", "hip", "auto"];
 
 /// Hilos que admite `machine.threads` (los mismos que `tune-cpu`).
 const MAX_THREADS: u64 = 64;
@@ -41,6 +41,7 @@ impl PlanOptions {
             "ptx" => Self::for_gpu(crate::GpuBackend::CudaPtx),
             "wgsl" => Self::for_gpu(crate::GpuBackend::Wgsl),
             "spirv" => Self::for_gpu(crate::GpuBackend::SpirV),
+            "hip" => Self::for_gpu(crate::GpuBackend::Hip),
             "auto" => Self::auto_heterogeneous(crate::GpuBackend::Metal),
             _ => return None,
         })
@@ -1187,7 +1188,7 @@ mod tests {
         );
         assert_eq!(
             error(&with("{\"s\": {\"machine\": {\"target\": \"gpu\"}}}")),
-            "1:123: machine.target «gpu» no existe: usa cpu, wasm32, metal, ptx, wgsl, spirv, auto"
+            "1:123: machine.target «gpu» no existe: usa cpu, wasm32, metal, ptx, wgsl, spirv, hip, auto"
         );
     }
 

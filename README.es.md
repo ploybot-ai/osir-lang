@@ -1,4 +1,4 @@
-# OSIR 1.1
+# OSIR 1.2
 
 OSIR es un lenguaje intermedio para cálculo numérico e inferencia. Permite declarar qué regiones de memoria son independientes y qué cambios de redondeo acepta cada operación. El compilador comprueba los contratos y explica qué optimizaciones aplica. El servidor de modelos está escrito en el propio lenguaje.
 
@@ -8,7 +8,7 @@ OSIR es un lenguaje intermedio para cálculo numérico e inferencia. Permite dec
 
 La [guía de entrenamiento P2P](examples/entrena/P2P.md) explica cómo ajustar un modelo con LoRA entre personas de confianza. Una coordina la sesión y las demás pueden entrar, aportar cálculo y salir. Cada equipo necesita los mismos datos de ajuste y capacidad para ejecutar el modelo base congelado. La [prueba local](examples/entrena/P2P.md#prueba-local-sin-descargar-pesos) permite simular desconexiones sin descargar pesos.
 
-[Descarga OSIR 1.1.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.1.0) y añade el directorio `bin` del paquete descomprimido al PATH, o compila desde el código fuente.
+[Descarga OSIR 1.2.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.2.0) y añade el directorio `bin` del paquete descomprimido al PATH, o compila desde el código fuente.
 
 ## Primer programa
 
@@ -34,14 +34,18 @@ El último comando muestra qué filas necesita un grafo de atención. Para compr
 
 ## Importar un modelo ONNX
 
-`osirc import-model` convierte un grafo ONNX en un módulo OSIR que se puede leer, compilar y llamar desde C, Python, Java o Rust. Admite 208 de las 209 operaciones vigentes de `ai.onnx` y no necesita ONNX Runtime.
+`osirc import-model` convierte un grafo ONNX en un módulo OSIR que se puede leer, compilar y llamar desde C, Python, Java o Rust. Admite las 209 operaciones vigentes de `ai.onnx`, con algunos límites, y no necesita ONNX Runtime.
 
 ```sh
 osirc import-model --shapes=auto --contract=reassoc --weights=model.safetensors model.onnx -o model.osir
 osirc build-lib model.osir -o libmodel.so
 ```
 
-Las formas se fijan al importar. Lee antes la [guía y sus límites](spec/onnx.md). Necesita la versión 1.1.0 o posterior.
+Las formas se fijan al importar. Lee antes la [guía y sus límites](spec/onnx.md). Con `--simplify` se quitan los canales que no aportan nada a la salida. Esa opción e `ImageDecoder` necesitan la versión 1.2.0 o posterior.
+
+## Generar código para la GPU
+
+`osirc emit-gpu` escribe los kernels de un programa para Metal, CUDA, WebGPU, Vulkan (SPIR-V) o AMD (HIP), según `--target`. Las [reglas numéricas](spec/numeric-semantics.md) dicen qué garantiza cada uno. El código de HIP compila, pero está sin probar en una tarjeta.
 
 ## Comprimir ficheros
 

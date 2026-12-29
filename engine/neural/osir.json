@@ -1,7 +1,7 @@
 {
   "osir_package": 1,
   "name": "osir-llm-neural",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "osir-llm que lee los prompts de Qwen3.5 en el Neural Engine de un Mac: más deprisa, con otros bits (osirc install ploybot-ai/osir-lang/engine/neural)",
   "programs": [
     {

@@ -249,7 +249,7 @@ impl Em<'_> {
         let Ok(types) = capture_types(&caps) else { return false };
         let _cuda = crate::cuda::ptx_compiler().map(|_| metal::CudaGuard::new());
         metal::ranged_loop(self.module, func, metal::LoopKind::For, None, &lp.out_slice, &lp.idx_var, lp.body, &types, metal::Hilos::Carriles)
-            .is_ok_and(|k| k.buffers.len() <= 30)
+            .is_ok_and(|k| k.buffers.len() <= metal::porque::BUFFERS)
     }
 
     pub(super) fn device_dispatch(
@@ -295,14 +295,18 @@ impl Em<'_> {
         // Un producto con `mma(…)`: varias formas, todas con los mismos bits. La que va depende de las filas.
         let mut matrices: Vec<metal::Suelto> = Vec::new();
         let mut filas_n = None;
-        if !has_count && ptx.is_none() && es_for && self.module.schedules.get(&func.name).is_some_and(|s| s.mma.is_some()) {
-            matrices = metal::FORMAS.iter()
+        let politica = self.module.schedules.get(&func.name).and_then(|s| s.mma.as_ref());
+        let intentos = if has_count || ptx.is_some() || !es_for { &[] } else { metal::porque::intentos(politica) };
+        for formas in intentos {
+            matrices = formas.iter()
                 .map_while(|f| suelto(metal::LoopKind::For, metal::Hilos::Tesela(*f)).ok())
                 .collect();
             let iguales = matrices.windows(2).all(|p| p[0].buffers == p[1].buffers);
             filas_n = matrices.first().and_then(|k| k.fila.clone()).and_then(|n| self.valor_u64(b, &n));
-            if matrices.len() != metal::FORMAS.len() || !iguales || filas_n.is_none() {
+            if matrices.len() != formas.len() || !iguales || filas_n.is_none() {
                 matrices.clear();
+            } else {
+                break;
             }
         }
         // Un producto por filas: los elementos que comparten pesos o entrada, en el mismo grupo de hilos.
@@ -323,6 +327,7 @@ impl Em<'_> {
             teselas = Some((una, estrecha, dos, varias, fila));
         }
         let turns = if matrices.is_empty() { turns } else { None };
+        let por_matrices = !matrices.is_empty();
         let otras = matrices.split_off(matrices.len().min(1));
         let few = has_count || turns.as_ref().is_some_and(|t| matches!(t, Turns::Few));
         let (metal::Suelto { src, buffers, lanes, .. }, varias) = match (matrices.pop(), teselas) {
@@ -337,7 +342,7 @@ impl Em<'_> {
             },
         };
         let son = buffers.len() + usize::from(matches!(lp.kind, LoopKind::Compact { .. }));
-        if son > 30 {
+        if son > metal::porque::BUFFERS {
             return Ok(se_queda(lp.body, || muchos(son)));
         }
         let count = buffers.len();
@@ -471,7 +476,7 @@ impl Em<'_> {
         if metal::divides_in_software(&src) { self.chosen.push(Strategy::NarrowDivision); }
         if turns.is_some() { self.chosen.push(Strategy::ShortFolds); }
         if por_teselas { self.chosen.push(Strategy::GpuTiles); }
-        if !otras.is_empty() { self.chosen.push(Strategy::GpuMatrices); }
+        if por_matrices { self.chosen.push(Strategy::GpuMatrices); }
         va(lp.body);
         Ok(Some((
             format!(

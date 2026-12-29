@@ -459,6 +459,7 @@ pub(crate) fn gpu_name(b: GpuBackend) -> &'static str {
         GpuBackend::CudaPtx => "CUDA PTX",
         GpuBackend::Wgsl => "WGSL",
         GpuBackend::SpirV => "SPIR-V",
+        GpuBackend::Hip => "HIP",
     }
 }
 

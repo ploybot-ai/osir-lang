@@ -115,7 +115,7 @@ Sin `--target`, `osirc verify` mira solo el lenguaje: un programa correcto puede
 
 | Orden | Qué dice | Termina con |
 |---|---|---|
-| `verify --target=metal`, `cuda`, `ptx`, `wgsl`, `webgpu` o `spirv` | `E801` por cada cosa que esa GPU no admite, en su línea | 1 si hay alguna |
+| `verify --target=metal`, `cuda`, `ptx`, `wgsl`, `webgpu`, `spirv` o `hip` | `E801` por cada cosa que esa GPU no admite, en su línea | 1 si hay alguna |
 | `verify --target=auto` | `I801` por cada bucle que `build-lib --target=auto` dejará en la CPU, y por qué | 0, también con `--strict`. 1 si no compila ni para la CPU (`E802`) |
 
 ```
@@ -128,7 +128,7 @@ INFO [I801] 21:3 (dos): This loop stays on the CPU: `exp` in `ieee754` would not
 
 - **No hay una lista de límites aparte.** Los pone el mismo generador de `emit-gpu`, que con `verify` los apunta y sigue. Por eso un programa sin `E801` es exactamente uno del que `emit-gpu` genera código para esa GPU.
 - **Salen todos a la vez,** uno por función y motivo, con las demás líneas detrás. `emit-gpu` también los dice todos.
-- **Los límites principales.** Metal: `f64`, enteros de 128 bits y más de 31 argumentos por bucle. CUDA: enteros de 128 bits y `exp`, `log` y `pow` en `f64`. WGSL (`webgpu`): `f64`, enteros de 128 bits, escrituras en slices de 8/16 bits o `bool`, más de 8 buffers de almacenamiento por núcleo (los escalares se empaquetan aparte en un `uniform`), `par_compact`, `par_blocks`, `theta_seq` con `spans` y compresión. SPIR-V: enteros de 128 bits, `bool` en almacenamiento, `exp`/`log`/`pow` en `f64`, `par_compact`, `par_blocks`, `theta_seq` con `spans` y compresión (admite `f64`, `f16` y `i8`/`i16`/`i64` nativos). En las cuatro GPU: `exp`, `log` y `pow` en `ieee754`, sumas en árbol sin `reassoc` ni `approx`, y llamar desde un bucle a una función que recibe un slice.
+- **Los límites principales.** Metal: `f64`, enteros de 128 bits y más de 31 argumentos por bucle. CUDA: enteros de 128 bits y `exp`, `log` y `pow` en `f64`. WGSL (`webgpu`): `f64`, enteros de 128 bits, escrituras en slices de 8/16 bits o `bool`, más de 8 buffers de almacenamiento por núcleo (los escalares se empaquetan aparte en un `uniform`), `par_compact`, `par_blocks`, `theta_seq` con `spans` y compresión. SPIR-V: enteros de 128 bits, `bool` en almacenamiento, `exp`/`log`/`pow` en `f64`, `par_compact`, `par_blocks`, `theta_seq` con `spans` y compresión (admite `f64`, `f16` y `i8`/`i16`/`i64` nativos). HIP (AMD): los de SPIR-V. En las cinco: `exp`, `log` y `pow` en `ieee754`, sumas en árbol sin `reassoc` ni `approx`, y llamar desde un bucle a una función que recibe un slice.
 - **Un bucle también se queda en la CPU por cómo se reparte el trabajo:** está dentro de otro, va en la misma pasada que la comprobación de su `contract` o se calcula con un método que solo tiene la CPU.
 - **Con `auto`, la GPU es la del equipo:** CUDA si es Linux con una tarjeta de NVIDIA que `clang` sepa atender, y Metal en otro caso. No dice cuántos elementos hacen falta para que compense: eso se decide al ejecutar.
 

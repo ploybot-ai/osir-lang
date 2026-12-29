@@ -1295,6 +1295,12 @@ impl Emisor {
         }
     }
 
+    /// Si se está escribiendo dentro de una función auxiliar, de un salto o de un bucle: un valor
+    /// suelto de ahí no llega al final.
+    pub fn dentro(&self) -> bool {
+        self.funs.len() != 1 || self.funs[0].bloques.len() != 1
+    }
+
     pub fn mundo(&mut self) -> &mut String {
         &mut self.f().mundo
     }

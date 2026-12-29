@@ -42,7 +42,7 @@ const LINUX: System = System {
 };
 
 /// El símbolo que define o declara una línea de primer nivel.
-fn symbol(line: &str) -> Option<&str> {
+pub fn symbol(line: &str) -> Option<&str> {
     let at = line.find('@')?;
     names(&line[at..]).next()
 }
@@ -57,7 +57,7 @@ fn names(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Las piezas de un módulo: cada función entera y cada línea suelta.
-fn pieces(ll: &str) -> Vec<&str> {
+pub fn pieces(ll: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut inside = false;

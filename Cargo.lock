@@ -109,7 +109,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "osir-bindings"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
  "osir-plan",
@@ -117,18 +117,18 @@ dependencies = [
 
 [[package]]
 name = "osir-core"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "osir-eval"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osir-ext-tensor"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
  "osir-plan",
@@ -136,14 +136,14 @@ dependencies = [
 
 [[package]]
 name = "osir-import-llvm"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osir-llvm"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
  "osir-plan",
@@ -151,35 +151,35 @@ dependencies = [
 
 [[package]]
 name = "osir-opt"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osir-plan"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osir-run"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osir-verify"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "osir-core",
 ]
 
 [[package]]
 name = "osirc"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "libc",
  "osir-bindings",

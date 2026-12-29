@@ -523,8 +523,12 @@ impl KernelBuilder<'_> {
             ("min", [a, b]) => return fmin_expr(a, b, false),
             ("max", [a, b]) => return fmin_expr(a, b, true),
             ("sqrt", [a]) => return format!("precise::sqrt({a})"),
-            ("floor" | "ceil", [a]) => return format!("{f}({a})"),
-            ("div", _) => return format!("osir_ndiv({}, sub)", args.join(", ")),
+            ("floor" | "ceil", [a]) => {
+                let e = format!("{f}({a})");
+                self.f32_enteros.insert(e.clone());
+                return e;
+            }
+            ("div", _) => return self.f32_sin_subnormal(f, args).unwrap_or_else(|| format!("osir_ndiv({}, sub)", args.join(", "))),
             _ => return format!("osir_{f}({}, sub)", args.join(", ")),
         };
         let regs = self.regs().expect("registros");
@@ -544,7 +548,7 @@ impl KernelBuilder<'_> {
                 }
                 h
             }
-            _ if f != "fma" => return format!("osir_n{f}({}, sub)", args.join(", ")),
+            _ if f != "fma" => return self.f32_sin_subnormal(f, args).unwrap_or_else(|| format!("osir_n{f}({}, sub)", args.join(", "))),
             _ => {
                 let r = self.tmp("float", e);
                 self.push(format!("osir_leido = min(osir_leido, osir_mag({r}));"));

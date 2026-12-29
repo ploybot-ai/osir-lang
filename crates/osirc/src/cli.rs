@@ -36,7 +36,7 @@ const SERVERS: Options = &[
 ];
 const THREADS: Options = &[("--threads=N", "Número de hilos de CPU (por defecto 1)")];
 const TARGET: Options = &[(
-    "--target=cpu|wasm32|metal|ptx|wgsl|spirv|auto",
+    "--target=cpu|wasm32|metal|ptx|wgsl|spirv|hip|auto",
     "Destino del plan (por defecto cpu)",
 )];
 const EXE_TARGET: Options = &[(
@@ -99,6 +99,10 @@ const COMPILED: Options = &[
 const ADVICE: Options = &[(
     "--advice=warn|off",
     "Avisa en stderr de optimizaciones que se pueden aplicar (por defecto) o calla",
+)];
+const PARTS: Options = &[(
+    "--parts=N",
+    "En cuántos trozos se compila a la vez, de 1 a 64. Con auto, que es lo que hace si no se dice, los que pida el tamaño del programa: uno si es corto",
 )];
 const PROFILE: Options = &[
     (
@@ -260,7 +264,7 @@ const COMMANDS: &[Command] = &[
             RECIPES,
             &[
                 ("--format=json", "Emite diagnósticos en JSON"),
-                ("--target=metal|cuda|ptx|wgsl|webgpu|spirv|auto", "Dice además qué no admite esa GPU. Con auto, qué bucles se quedan en la CPU y por qué"),
+                ("--target=metal|cuda|ptx|wgsl|webgpu|spirv|hip|auto", "Dice además qué no admite esa GPU. Con auto, qué bucles se quedan en la CPU y por qué"),
                 ("--traps", "Informa de accesos y divisiones enteras sin demostrar (I702)"),
                 ("--strict", "Termina con error también si hay avisos W201, W202, W203 o W701 (spec/verifier-invariants.md)"),
             ],
@@ -310,7 +314,7 @@ const COMMANDS: &[Command] = &[
         input: OSIR,
         groups: &[
             RECIPES,
-            &[("--target=metal|auto|cuda|ptx|wgsl|webgpu|spirv", "Destino de GPU (por defecto metal; cuda/ptx generan CUDA C, wgsl/webgpu generan WGSL, spirv emite .spv binario si -o termina en .spv o .spvasm)")],
+            &[("--target=metal|auto|cuda|ptx|wgsl|webgpu|spirv|hip", "Destino de GPU (por defecto metal; cuda/ptx generan CUDA C, wgsl/webgpu generan WGSL, spirv emite .spv binario si -o termina en .spv o .spvasm; hip genera HIP C para AMD)")],
             &[("--function=NOMBRE", "Solo genera código para esta función y las que llame, saltando el resto del módulo")],
             &[("--gpu-profile=FICHERO", "Carga perfiles de tune-gpu, separados por comas, para la GPU en que se midieron (por defecto OSIR_GPU_PROFILE)")],
             &[("--fuse-loops=none|1to1|safe|auto", "Fusiona bucles par_for productor-consumidor y elimina buffers locales (por defecto none)")],
@@ -348,6 +352,7 @@ const COMMANDS: &[Command] = &[
             COUNT,
             REPLACE,
             ADVICE,
+            PARTS,
             CPU_PROFILE,
             OBSERVE,
             BUILD_CONFIG,
@@ -370,6 +375,7 @@ const COMMANDS: &[Command] = &[
             COUNT,
             REPLACE,
             ADVICE,
+            PARTS,
             SAMPLES,
             PROFILE,
             OBSERVE,
@@ -563,8 +569,9 @@ const COMMANDS: &[Command] = &[
                 ("--contract=ieee754|reassoc|approx", "Contrato numérico de los núcleos generados (por defecto ieee754, con las sumas en orden; con reassoc los productos y las convoluciones tardan mucho menos)"),
                 ("--module=NOMBRE", "Nombre del módulo OSIR generado"),
                 ("--mma", "Añade la política `mma(auto)` sobre las proyecciones lineales"),
-                ("--shapes=x:1x3x224x224,lote:1", "Formas fijas para un ONNX: la de una entrada, o el tamaño de una dimensión con nombre (`auto`: las del fichero)"),
+                ("--shapes=x:1x3x224x224,lote:1", "Formas fijas para un ONNX: la de una entrada, la de la imagen que da un ImageDecoder o el tamaño de una dimensión con nombre (`auto`: las del fichero)"),
                 ("--weights=FICHERO", "Guarda en safetensors los pesos del ONNX que quedan como parámetros"),
+                ("--simplify", "Con --shapes, quita antes los canales, los tensores y los nodos que no aportan nada, y dice cuáles. Supone que dentro de la red no hay infinitos ni NaN"),
                 ("--lora-rank=R", "Emite `lora_linear` de rango R y genera automáticamente `lora_linear_grad` con autodiff"),
             ],
             OUTPUT,

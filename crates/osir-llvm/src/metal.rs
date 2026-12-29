@@ -53,12 +53,14 @@ mod bloques;
 mod coop;
 mod granos;
 mod limites;
+pub(crate) mod porque;
 mod vecinas;
 pub(crate) use bloques::{Bucle, PRELUDIO as PRELUDIO_BLOQUES, block_limits, block_loop};
 pub use coop::caso::MmaCase;
 pub(crate) use coop::formas::{lee as mma_shape, pide as mma_pide};
 pub use limites::GpuLimit;
-use limites::{CONSECUENCIA, Limites, SIN_VALOR};
+use limites::SIN_VALOR;
+pub(crate) use limites::{CONSECUENCIA, Limites, pasa};
 mod tesela;
 pub(crate) use tesela::matrices::{DESDE, DESDE_CORTAS, FORMAS};
 
@@ -416,6 +418,10 @@ pub(crate) struct MetalOut {
     pub casos: RefCell<Vec<coop::caso::MmaCase>>,
     /// Con esto no se para en lo que la GPU no admite: se apunta aquí ([`limites`]).
     pub limites: Option<RefCell<Limites>>,
+    /// Por qué el bucle no tiene la forma que pide `tesela`, si se sabe.
+    pub motivo: Cell<Option<porque::Motivo>>,
+    /// Con esto no se escribe ningún bucle: se apunta cómo iría cada uno con `mma(…)` ([`porque`]).
+    pub explica: Option<RefCell<Vec<porque::Bucle>>>,
 }
 
 impl MetalOut {
@@ -485,7 +491,7 @@ pub(crate) fn struct_defs(m: &Module, names: &BTreeSet<String>) -> String {
 // ---------------------------------------------------------------------------
 
 /// Identificador MSL para un nombre OSIR (los reservados llevan `_` detrás).
-fn msl_ident(n: &str) -> String {
+pub(crate) fn msl_ident(n: &str) -> String {
     const RESERVED: &[&str] = &[
         "kernel", "vertex", "fragment", "device", "constant", "threadgroup", "thread", "half",
         "float", "double", "int", "uint", "short", "ushort", "char", "uchar", "long", "ulong",
@@ -529,7 +535,7 @@ fn msl_ty(m: &Module, ty: &TypeExpr, recs: &RefCell<BTreeSet<String>>) -> Result
     })
 }
 
-fn int_bits(w: IntWidth) -> u32 {
+pub(crate) fn int_bits(w: IntWidth) -> u32 {
     match w {
         IntWidth::W8 => 8,
         IntWidth::W16 => 16,
@@ -539,7 +545,7 @@ fn int_bits(w: IntWidth) -> u32 {
     }
 }
 
-fn int_msl(signed: bool, bits: u32) -> &'static str {
+pub(crate) fn int_msl(signed: bool, bits: u32) -> &'static str {
     match (signed, bits) {
         (true, 8) if cuda() => "schar",
         (true, 8) => "char",
@@ -743,7 +749,7 @@ fn wide_u(bits: u32) -> &'static str {
     if bits <= 32 { "uint" } else { "ulong" }
 }
 
-fn int_parts(t: &TypeExpr) -> Option<(bool, u32, IntSem)> {
+pub(crate) fn int_parts(t: &TypeExpr) -> Option<(bool, u32, IntSem)> {
     match t {
         TypeExpr::Int { signed, width, sem } => Some((*signed, int_bits(*width), *sem)),
         _ => None,
@@ -751,7 +757,7 @@ fn int_parts(t: &TypeExpr) -> Option<(bool, u32, IntSem)> {
 }
 
 /// Tipo de una primitiva sin anotación de semántica (como `prefix_type` del intérprete).
-fn prefix_type(prefix: &str) -> Option<TypeExpr> {
+pub(crate) fn prefix_type(prefix: &str) -> Option<TypeExpr> {
     let int = |signed, width| TypeExpr::Int { signed, width, sem: IntSem::Wrap };
     let float = |width| TypeExpr::Float { width, sem: FloatSem::Ieee754 };
     Some(match prefix {
@@ -777,7 +783,7 @@ const PREDICATES: &[&str] = &["eq", "ne", "lt", "le", "gt", "ge", "is_nan", "is_
 
 /// Tipo del resultado de una primitiva dados los tipos de sus operandos.
 /// Tipo del resultado de `fN.from_bits` (`fN`) y de `fN.to_bits` (`uN`).
-fn bits_cast_type(width: FloatWidth, op: &str, sem: Option<&OpSem>) -> TypeExpr {
+pub(crate) fn bits_cast_type(width: FloatWidth, op: &str, sem: Option<&OpSem>) -> TypeExpr {
     let iw = match width {
         FloatWidth::F16 => IntWidth::W16,
         FloatWidth::F32 => IntWidth::W32,
@@ -798,7 +804,7 @@ fn bits_cast_type(width: FloatWidth, op: &str, sem: Option<&OpSem>) -> TypeExpr 
     }
 }
 
-fn prim_result_type(name: &str, sem: Option<&OpSem>, args: &[Option<TypeExpr>]) -> Option<TypeExpr> {
+pub(crate) fn prim_result_type(name: &str, sem: Option<&OpSem>, args: &[Option<TypeExpr>]) -> Option<TypeExpr> {
     if name == "select" {
         return args.get(1).cloned().flatten().or_else(|| args.get(2).cloned().flatten());
     }
@@ -870,6 +876,10 @@ pub(crate) enum Filas {
     Cadenas { pesos: u32, entrada: u32 },
     /// Matrices de 8 × 8 ([`tesela::matrices`]): `pesos × entrada` por grupo SIMD, y `ancho × alto` de ellos.
     Matrices { pesos: u32, entrada: u32, ancho: u32, alto: u32 },
+    /// 32 × 32 en registros, con una cadena por salida ([`tesela::bloques`]).
+    Bloques,
+    /// Una ventana por canal, con 4 × 8 píxeles por hilo ([`tesela::ventana`]).
+    Ventana,
 }
 
 /// Cómo se reparten los elementos de un bucle entre los hilos de la GPU de Apple.
@@ -899,11 +909,21 @@ pub(super) fn ranged_loop(
     m: &Module, func: &FnDecl, kind: LoopKind, input: Option<(&Expr, &String)>,
     out: &Expr, idx: &str, body: RegionId, types: &HashMap<String, TypeExpr>, reparto: Hilos,
 ) -> MResult<Suelto> {
+    ranged_o_motivo(m, func, kind, input, out, idx, body, types, reparto).0
+}
+
+/// Lo mismo y, si no tiene la forma pedida, por qué.
+#[allow(clippy::too_many_arguments)]
+fn ranged_o_motivo(
+    m: &Module, func: &FnDecl, kind: LoopKind, input: Option<(&Expr, &String)>,
+    out: &Expr, idx: &str, body: RegionId, types: &HashMap<String, TypeExpr>, reparto: Hilos,
+) -> (MResult<Suelto>, Option<porque::Motivo>) {
     let tesela = if let Hilos::Tesela(filas) = reparto { Some(filas) } else { None };
     let mut mo = MetalOut { ranged: true, one_lane: reparto == Hilos::Solo, tesela, ..Default::default() };
     let mut fl = FnLowerer { m, func, tg: 256, out: &mut mo, k_idx: 0, at: None };
-    fl.par_loop(NodeId(0), kind, input, out, idx, body, types)?;
-    Ok(suelto(m, mo))
+    let r = fl.par_loop(NodeId(0), kind, input, out, idx, body, types);
+    let motivo = mo.motivo.take();
+    (r.map(|()| suelto(m, mo)), motivo)
 }
 
 /// Todo por lo que [`ranged_loop`] no da un kernel.
@@ -1204,6 +1224,12 @@ impl<'a> FnLowerer<'a> {
         body: RegionId,
         types: &HashMap<String, TypeExpr>,
     ) -> MResult<()> {
+        if let Some(vistos) = &self.out.explica {
+            if matches!(kind, LoopKind::For) {
+                vistos.borrow_mut().push(porque::Bucle::mira(self.m, self.func, nid, out_slice, idx_var, body, types));
+            }
+            return Ok(());
+        }
         let (out_name, out_ty) = self.slice_of(out_slice, types, "output")?;
         let input = match input {
             Some((s, ev)) => Some((self.slice_of(s, types, "input")?, ev.clone())),
@@ -1267,6 +1293,20 @@ impl<'a> FnLowerer<'a> {
             && tc.is_none()
             && let Some((text, kernel, subn, bloques)) =
                 self.filas_sin_bucles(nid, (&out_name, &out_ty), idx_var, body, types, &name, &threads)
+        {
+            self.out.f32_ops |= subn;
+            self.out.bloques |= bloques;
+            self.out.body.push_str(&text);
+            self.out.kernels.push(kernel);
+            return Ok(());
+        }
+        if !has_count
+            && !cuda()
+            && matches!(kind, LoopKind::For)
+            && tc.is_none()
+            && self.out.limites.is_none()
+            && let Some((text, kernel, subn, bloques)) =
+                self.par_for_por_cuatro(nid, (&out_name, &out_ty), idx_var, body, types, &name, &threads)
         {
             self.out.f32_ops |= subn;
             self.out.bloques |= bloques;
@@ -2141,14 +2181,14 @@ kernel void {name}(device const {tout}* values [[buffer(0)]], device const uchar
     }
 }
 
-fn merge_types(a: Vec<Option<TypeExpr>>, b: Vec<Option<TypeExpr>>) -> Vec<Option<TypeExpr>> {
+pub(crate) fn merge_types(a: Vec<Option<TypeExpr>>, b: Vec<Option<TypeExpr>>) -> Vec<Option<TypeExpr>> {
     let n = a.len().max(b.len());
     (0..n)
         .map(|i| a.get(i).cloned().flatten().or_else(|| b.get(i).cloned().flatten()))
         .collect()
 }
 
-fn describe(bufs: &[MetalBuffer]) -> String {
+pub(crate) fn describe(bufs: &[MetalBuffer]) -> String {
     bufs.iter()
         .enumerate()
         .map(|(i, b)| {
@@ -2538,6 +2578,12 @@ struct KernelBuilder<'a> {
     pasos: HashSet<String>,
     /// Metal: valores `f32` que salen de convertir un entero.
     enteros: HashSet<String>,
+    /// Metal: valores `f32` enteros exactos (`cast<f32>(int)`, `floor`, `ceil`): valen 0,
+    /// `|v| >= 1`, `±Inf` o `NaN` (nunca subnormales ni en `(0, 1)`).
+    f32_enteros: HashSet<String>,
+    /// Metal: constantes `f32` finitas conocidas para omitir comprobaciones de subnormal
+    /// cuando el resultado no puede serlo en IEEE-754.
+    f32_consts: HashMap<String, f32>,
     /// Metal: valores `f32` que salen de ensanchar un `half` (sin `osir_z`); solo se
     /// opacan al entrar en operaciones que el compilador Metal puede estrechar a `half`
     /// (`div`, `rem`, `sqrt`, `exp`, `log`, `pow`, o vuelta a `f16`).
@@ -2570,6 +2616,9 @@ struct KernelBuilder<'a> {
     dados: HashMap<NodeId, String>,
     /// CUDA, productos con Tensor Cores ([`coop`]): las lecturas ya hechas. No se puede hacer ninguna otra.
     leidos: Option<coop::Leidos>,
+    /// Dentro de una tesela que se puede repetir: las tablas que se leen sin pasar de su final, apuntando el mayor índice.
+    /// Ahí nada atrapa: se marca la duda, y quien atrapa es la repetición ([`tesela::bloques`]).
+    topes: Option<std::collections::BTreeSet<String>>,
     /// Metal, teselas sin bucles ([`tesela`]): lecturas independientes de la fila ya hechas antes del bucle.
     preleidos: HashMap<(String, String), (String, TypeExpr)>,
     /// Versión rápida de un `fold` en construcción (ver [`Spec`]).
@@ -2762,6 +2811,8 @@ impl<'a> KernelBuilder<'a> {
             muls: HashMap::new(),
             pasos: HashSet::new(),
             enteros: HashSet::new(),
+            f32_enteros: HashSet::new(),
+            f32_consts: HashMap::new(),
             de_half: HashSet::new(),
             multiplos: HashMap::new(),
             unicas: Rc::default(),
@@ -2777,6 +2828,7 @@ impl<'a> KernelBuilder<'a> {
             inline_depth: 0,
             dados: HashMap::new(),
             leidos: None,
+            topes: None,
             preleidos: HashMap::new(),
             spec: None,
             vistos: None,
@@ -3009,6 +3061,12 @@ impl<'a> KernelBuilder<'a> {
         if self.enteros.contains(e.as_ref()) {
             self.enteros.insert(n.clone());
         }
+        if self.f32_enteros.contains(e.as_ref()) {
+            self.f32_enteros.insert(n.clone());
+        }
+        if let Some(c) = self.const_f32(e.as_ref()) {
+            self.f32_consts.insert(n.clone(), c);
+        }
         if self.de_half.contains(e.as_ref()) {
             self.de_half.insert(n.clone());
         }
@@ -3020,6 +3078,45 @@ impl<'a> KernelBuilder<'a> {
         }
         self.push(format!("const {t} {n} = {};", e.as_ref()));
         n
+    }
+
+    /// Constante `f32` conocida de una expresión o temporal MSL.
+    fn const_f32(&self, e: &str) -> Option<f32> {
+        if let Some(&v) = self.f32_consts.get(e) {
+            return Some(v);
+        }
+        let s = e.trim();
+        let s = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(s).trim();
+        s.strip_suffix('f').and_then(|n| n.parse::<f32>().ok())
+    }
+
+    /// Con operandos ya comprobados como no subnormales (`usa_nops`), operaciones `f32`
+    /// cuyo resultado en IEEE-754 nunca puede ser subnormal para ningún operando `f32`.
+    fn f32_sin_subnormal(&self, f: &str, args: &[&str]) -> Option<String> {
+        let normal_fin = |v: f32| v.is_finite() && (v.to_bits() & 0x7fff_ffff) >= 0x0080_0000;
+        let add_segura = |v: f32| v == 0.0 || (v.is_finite() && (v.to_bits() & 0x7fff_ffff) >= 0x0c80_0000);
+        let mul_segura = |v: f32| v == 0.0 || (v.is_finite() && (v.to_bits() & 0x7fff_ffff) >= 0x3f80_0000);
+        let div_segura = |v: f32| {
+            let m = v.to_bits() & 0x7fff_ffff;
+            v.is_finite() && (0x0080_0000..=0x3f80_0000).contains(&m)
+        };
+        match (f, args) {
+            ("add" | "sub", [a, b])
+                if self.const_f32(a).is_some_and(add_segura) || self.const_f32(b).is_some_and(add_segura) =>
+            {
+                Some(format!("({a} {} {b})", arith_sym(f)))
+            }
+            ("mul", [a, b])
+                if self.const_f32(a).is_some_and(mul_segura)
+                    || self.const_f32(b).is_some_and(mul_segura)
+                    || (self.f32_enteros.contains(*a) && self.const_f32(b).is_some_and(normal_fin))
+                    || (self.f32_enteros.contains(*b) && self.const_f32(a).is_some_and(normal_fin)) =>
+            {
+                Some(format!("({a} * {b})"))
+            }
+            ("div", [a, b]) if self.const_f32(b).is_some_and(div_segura) => Some(format!("({a} / {b})")),
+            _ => None,
+        }
     }
 
     /// Llamada a una operación `f32` de [`f32_prelude`] (marca `sub`).
@@ -3043,13 +3140,20 @@ impl<'a> KernelBuilder<'a> {
         }
         if self.usa_nops() {
             // Los operandos ya se miraron al leerlos.
+            if let Some(e) = self.f32_sin_subnormal(f, args) {
+                return e;
+            }
             return match (f, args) {
                 ("add" | "sub" | "mul" | "div" | "fma", _) => format!("osir_n{f}({}, sub)", args.join(", ")),
                 ("eq" | "ne" | "lt" | "le" | "gt" | "ge", [a, b]) => format!("({a} {} {b})", cmp_sym(f)),
                 ("min", [a, b]) => fmin_expr(a, b, false),
                 ("max", [a, b]) => fmin_expr(a, b, true),
                 ("sqrt", [a]) => format!("precise::sqrt({a})"),
-                ("floor" | "ceil", [a]) => format!("{f}({a})"),
+                ("floor" | "ceil", [a]) => {
+                    let e = format!("{f}({a})");
+                    self.f32_enteros.insert(e.clone());
+                    e
+                }
                 _ => format!("osir_{f}({}, sub)", args.join(", ")),
             };
         }
@@ -3151,7 +3255,7 @@ impl<'a> KernelBuilder<'a> {
 
     fn trap_if(&mut self, cond: &str, code: u32) {
         self.traps = true;
-        if self.va_en_registros() {
+        if self.va_en_registros() || self.topes.is_some() {
             return self.push(format!("if ({cond}) {{ sub = 1u; }}"));
         }
         // Los hilos de spans son independientes. Una trampa no debe copiar el tramo.
@@ -3445,6 +3549,13 @@ impl<'a> KernelBuilder<'a> {
                 }
                 if let Some(v) = self.preleidos.get(&(sname.clone(), iv.clone())) {
                     return Ok(v.clone());
+                }
+                if self.topes.is_some() && !self.atomic_slices.contains_key(&buf) && !self.fe3(sname) && self.ty(&it)? == "uint" {
+                    self.push(format!("osir_tope_{buf} = max(osir_tope_{buf}, {iv});"));
+                    let v = self.tmp(&et, format!("{buf}[min({iv}, osir_fin_{buf})]"));
+                    self.topes.as_mut().map(|t| t.insert(buf));
+                    self.entra(&v, &elem);
+                    return Ok((v, elem));
                 }
                 // Un índice con signo negativo se vuelve enorme: también atrapa.
                 let i = self.tmp("ulong", format!("static_cast<ulong>({iv})"));
@@ -4457,15 +4568,31 @@ impl<'a> KernelBuilder<'a> {
             }
             ("neg", [a]) => {
                 let e = format!("(-{a})");
-                if !cuda() && f32 && self.de_half.contains(a) {
-                    self.de_half.insert(e.clone());
+                if !cuda() && f32 {
+                    if self.de_half.contains(a) {
+                        self.de_half.insert(e.clone());
+                    }
+                    if self.f32_enteros.contains(a) {
+                        self.f32_enteros.insert(e.clone());
+                    }
+                    if let Some(c) = self.const_f32(a) {
+                        self.f32_consts.insert(e.clone(), -c);
+                    }
                 }
                 e
             }
             ("abs", [a]) => {
                 let e = format!("abs({a})");
-                if !cuda() && f32 && self.de_half.contains(a) {
-                    self.de_half.insert(e.clone());
+                if !cuda() && f32 {
+                    if self.de_half.contains(a) {
+                        self.de_half.insert(e.clone());
+                    }
+                    if self.f32_enteros.contains(a) {
+                        self.f32_enteros.insert(e.clone());
+                    }
+                    if let Some(c) = self.const_f32(a) {
+                        self.f32_consts.insert(e.clone(), c.abs());
+                    }
                 }
                 e
             }
@@ -4695,6 +4822,7 @@ impl<'a> KernelBuilder<'a> {
                 let e = format!("static_cast<{dt}>({v})");
                 if !cuda() && is_f32(dst) {
                     self.enteros.insert(e.clone());
+                    self.f32_enteros.insert(e.clone());
                 }
                 e
             }

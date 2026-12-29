@@ -23,6 +23,7 @@ mod modelo;
 mod recurrente;
 mod reduce;
 mod senal;
+mod simplifica;
 mod texto;
 
 use emite::{Emisor, Fuente, Tensor, ty_guarda};
@@ -50,6 +51,12 @@ pub struct Cx {
     /// Pesos que se quedaron como parámetros, por trozo: su nombre en el ONNX.
     nombres: HashMap<u32, String>,
     hondura: usize,
+    /// Lo que se dio con `--shapes`.
+    dadas: Vec<(String, Vec<u64>)>,
+    /// Las formas que el fichero declara para lo que calcula, por nombre.
+    declaradas: HashMap<String, modelo::Entrada>,
+    /// Imágenes abiertas: de qué valor son, y su alto y su ancho de verdad.
+    imagenes: Vec<(String, [expr::Ex; 2])>,
     /// La clave de los números al azar, si ya se ha pedido.
     azar: Option<Tensor>,
     usa_azar: bool,
@@ -200,6 +207,22 @@ pub fn uno(t: Tensor) -> R<Vec<Val>> {
 }
 
 impl Cx {
+    fn nuevo(sem: &str, opsets: BTreeMap<String, i64>, funciones: HashMap<(String, String), Rc<modelo::Funcion>>, formas: &[(String, Vec<u64>)]) -> Cx {
+        Cx {
+            em: Emisor::nuevo(sem),
+            ambitos: vec![HashMap::new()],
+            opsets,
+            funciones,
+            nombres: HashMap::new(),
+            hondura: 0,
+            dadas: formas.to_vec(),
+            declaradas: HashMap::new(),
+            imagenes: Vec::new(),
+            azar: None,
+            usa_azar: false,
+        }
+    }
+
     pub fn opset(&self) -> i64 {
         self.opsets.get("").copied().unwrap_or(i64::MAX)
     }
@@ -266,6 +289,25 @@ impl Cx {
         self.ambitos.iter().rev().find_map(|a| a.get(n).cloned()).ok_or_else(|| format!("ONNX: nadie calcula `{n}`"))
     }
 
+    /// Las dimensiones que se saben de un valor que decide su forma al ejecutar: las de `--shapes` y
+    /// las que declara el fichero.
+    fn declarada(&self, n: &str) -> R<Vec<Option<u64>>> {
+        let dada = self.dadas.iter().find(|f| f.0 == n).map(|f| f.1.iter().map(|&d| Some(d)).collect::<Vec<_>>());
+        let e = self.declaradas.get(n);
+        let suya = e.and_then(|e| if let Tipo::Tensor(_, Some(f)) = &e.tipo { Some((e, f)) } else { None }).map(|(e, f)| {
+            let nombre = |k: usize| e.simbolos.get(k).and_then(Option::as_ref);
+            let vale = |s: &String| self.dadas.iter().find(|f| f.0 == *s && f.1.len() == 1).map(|f| f.1[0]);
+            f.iter().enumerate().map(|(k, d)| d.or_else(|| nombre(k).and_then(vale))).collect::<Vec<_>>()
+        });
+        Ok(match (dada, suya) {
+            (Some(a), Some(b)) if a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| b.is_some() && a != b) => {
+                return Err(format!("ONNX: --shapes da a `{n}` una forma que no es la que declara el fichero"));
+            }
+            (Some(a), _) | (None, Some(a)) => a,
+            (None, None) => vec![],
+        })
+    }
+
     pub fn pon(&mut self, n: &str, v: Val) {
         self.ambitos.last_mut().unwrap().insert(n.into(), v);
     }
@@ -312,7 +354,8 @@ impl Cx {
             let dir = n.salidas.iter().map(|s| if u(s) == 1 { directas.get(s).copied() } else { None }).collect();
             let usadas = n.salidas.iter().map(|s| !s.is_empty() && u(s) > 0).collect();
             let r = if n.dominio.is_empty() && !self.funciones.contains_key(&(String::new(), n.op.clone())) {
-                self.aplica(&n.op, quien, &n.attrs, ent, n.salidas.len(), dir, usadas)?
+                let mide = if n.op == "ImageDecoder" { Some(imagen::declara(self, n)?) } else { None };
+                self.aplica(&n.op, quien, mide.as_ref().unwrap_or(&n.attrs), ent, n.salidas.len(), dir, usadas)?
             } else {
                 self.propia(n, ent)?
             };
@@ -386,10 +429,16 @@ impl Cx {
             m
         }).collect();
         // Una función no ve los nombres de quien la llama.
-        let fuera = std::mem::replace(&mut self.ambitos, vec![a]);
+        let mut declara: HashMap<String, modelo::Entrada> = f.declara.iter().map(|e| (e.nombre.clone(), e.clone())).collect();
+        for (dentro, fuera) in f.salidas.iter().zip(&n.salidas) {
+            if let Some(e) = self.declaradas.get(fuera) {
+                declara.insert(dentro.clone(), e.clone());
+            }
+        }
+        let fuera = (std::mem::replace(&mut self.ambitos, vec![a]), std::mem::replace(&mut self.declaradas, declara));
         self.recorre(&nodos, &f.salidas, &HashMap::new())?;
         let r = f.salidas.iter().map(|s| self.mira(s)).collect();
-        self.ambitos = fuera;
+        (self.ambitos, self.declaradas) = fuera;
         self.hondura -= 1;
         r
     }
@@ -401,6 +450,8 @@ pub struct Importado {
     pub notas: Vec<String>,
     /// Parámetros que son pesos: su nombre, tipo, forma y bytes.
     pub pesos: Vec<(String, &'static str, Vec<u64>, Vec<u8>)>,
+    /// Lo que ha quitado `--simplify`, si se pidió.
+    pub simplificado: Option<String>,
 }
 
 fn limpia(n: &str) -> String {
@@ -420,24 +471,23 @@ pub fn lee_formas(s: &str) -> R<Vec<(String, Vec<u64>)>> {
         .collect()
 }
 
-pub fn importa(bytes: &[u8], modulo: &str, sem: &str, formas: &[(String, Vec<u64>)]) -> R<Importado> {
+pub fn importa(bytes: &[u8], modulo: &str, sem: &str, formas: &[(String, Vec<u64>)], simplifica: bool) -> R<Importado> {
     expr::empieza();
-    let Modelo { grafo, opsets, funciones } = modelo::lee(bytes)?;
+    let Modelo { mut grafo, opsets, funciones } = modelo::lee(bytes)?;
     if let Some(v) = opsets.get("").copied()
         && !(7..=29).contains(&v)
     {
         return Err(format!("ONNX: la versión {v} de `ai.onnx` no está admitida (de la 7 a la 29)"));
     }
-    let mut cx = Cx {
-        em: Emisor::nuevo(sem),
-        ambitos: vec![HashMap::new()],
-        opsets,
-        funciones: funciones.into_iter().map(|f| ((f.dominio.clone(), f.nombre.clone()), Rc::new(f))).collect(),
-        nombres: HashMap::new(),
-        hondura: 0,
-        azar: None,
-        usa_azar: false,
-    };
+    let funciones: HashMap<_, _> = funciones.into_iter().map(|f| ((f.dominio.clone(), f.nombre.clone()), Rc::new(f))).collect();
+    let simplificado = simplifica.then(|| {
+        let q = simplifica::simplifica(&mut grafo, Cx::nuevo(sem, opsets.clone(), funciones.clone(), formas), sem == "ieee754");
+        // Lo que ha calculado no se mezcla con el programa.
+        expr::empieza();
+        q.resumen()
+    });
+    let mut cx = Cx::nuevo(sem, opsets, funciones, formas);
+    declaradas(&grafo, &mut cx.declaradas);
     cx.usa_azar = azar::usa(&grafo.nodos, &cx);
     cx.em.abre("onnx_forward");
     let mut notas = vec![format!("Grafo ONNX `{}`, con las formas fijas. Parámetros, en orden:", grafo.nombre)];
@@ -474,7 +524,8 @@ pub fn importa(bytes: &[u8], modulo: &str, sem: &str, formas: &[(String, Vec<u64
     if sem == "ieee754" && fuente.contains("fold<+, f") {
         notas.push("Las sumas largas van en orden. Con `--contract=reassoc`, los productos y las convoluciones tardan mucho menos y puede cambiar el redondeo.".into());
     }
-    Ok(Importado { fuente, notas, pesos })
+    notas.extend(simplificado.clone());
+    Ok(Importado { fuente, notas, pesos, simplificado })
 }
 
 /// Los pesos en un fichero safetensors, con los nombres de los parámetros.
@@ -515,6 +566,16 @@ fn nombre_safetensors(t: expr::Ty) -> &'static str {
         U16 => "U16",
         U32 => "U32",
         U64 => "U64",
+    }
+}
+
+/// Las formas que declaran un grafo y los que tiene dentro.
+fn declaradas(g: &Grafo, a: &mut HashMap<String, modelo::Entrada>) {
+    a.extend(g.declara.iter().map(|e| (e.nombre.clone(), e.clone())));
+    for x in g.nodos.iter().flat_map(|n| n.attrs.values()) {
+        if let Attr::G(g) = x {
+            declaradas(g, a);
+        }
     }
 }
 
@@ -616,6 +677,11 @@ fn nucleo(cx: &mut Cx, g: &Grafo, notas: &mut Vec<String>) -> R<()> {
             });
             notas.push(format!("  {p}: salida `{n}`, {} {:?}{mas}", t.dt.nombre(), t.forma));
         }
+    }
+    for (n, mide) in std::mem::take(&mut cx.imagenes) {
+        let i = tam.len();
+        tam.extend(mide);
+        notas.push(format!("  n_salidas[{i}] y n_salidas[{}]: alto y ancho de la imagen `{n}`, o 0 y 0 si no se pudo abrir. Si no son los del modelo, la imagen queda a cero", i + 1));
     }
     if !tam.is_empty() {
         // Cuántos hay de verdad en las dimensiones que no se saben hasta ejecutar.

@@ -1,0 +1,258 @@
+// ----- PNG -----
+
+fn im_crc(x: [u8]) -> u64 {
+  c = 0xffffffff
+  for i in 0..len(x) {
+    c = c ^ u64(x[i])
+    for k in 0..8 { c = c >> 1 ^ (c & 1 == 1 ? 0xedb88320 : 0) }
+  }
+  return c ^ 0xffffffff
+}
+
+fn im_png_mide(x: [u8]) -> u64, u64 {
+  ok = im_be4(x, 8) == 13 && im_be4(x, 12) == 0x49484452 && len(x) > 33
+  ok = ok && im_crc(x[12..+17]) == im_be4(x, 29)
+  return ok ? im_be4(x, 20) : 0, im_be4(x, 16)
+}
+
+fn im_paeth(a: i32, b: i32, c: i32) -> i32 inline {
+  pa = abs(b - c)
+  pb = abs(a - c)
+  pc = abs(a + b - c - c)
+  d = pb < pa ? b : a
+  m = min(pa, pb)
+  return pc < m ? c : d
+}
+
+// Las tres cuentas que dependen del píxel anterior, con el paso fijo. `f`: 1, 3 o 4.
+fn im_png_tres(f, y: mut [u8], ant: [u8]) {
+  a0: i32 = 0
+  a1: i32 = 0
+  a2: i32 = 0
+  c0: i32 = 0
+  c1: i32 = 0
+  c2: i32 = 0
+  n = len(y) / 3
+  o = y[0..+n * 3]
+  q = ant[0..+n * 3]
+  if f == 1 {
+    for j in 0..n {
+      a0 = a0 + i32(o[j * 3]) & 255
+      a1 = a1 + i32(o[j * 3 + 1]) & 255
+      a2 = a2 + i32(o[j * 3 + 2]) & 255
+      o[j * 3] = u8(a0)
+      o[j * 3 + 1] = u8(a1)
+      o[j * 3 + 2] = u8(a2)
+    }
+  } else if f == 3 {
+    for j in 0..n {
+      a0 = (a0 + i32(q[j * 3]) >> 1) + i32(o[j * 3]) & 255
+      a1 = (a1 + i32(q[j * 3 + 1]) >> 1) + i32(o[j * 3 + 1]) & 255
+      a2 = (a2 + i32(q[j * 3 + 2]) >> 1) + i32(o[j * 3 + 2]) & 255
+      o[j * 3] = u8(a0)
+      o[j * 3 + 1] = u8(a1)
+      o[j * 3 + 2] = u8(a2)
+    }
+  } else {
+    for j in 0..n {
+      b0 = i32(q[j * 3])
+      b1 = i32(q[j * 3 + 1])
+      b2 = i32(q[j * 3 + 2])
+      a0 = im_paeth(a0, b0, c0) + i32(o[j * 3]) & 255
+      a1 = im_paeth(a1, b1, c1) + i32(o[j * 3 + 1]) & 255
+      a2 = im_paeth(a2, b2, c2) + i32(o[j * 3 + 2]) & 255
+      c0 = b0
+      c1 = b1
+      c2 = b2
+      o[j * 3] = u8(a0)
+      o[j * 3 + 1] = u8(a1)
+      o[j * 3 + 2] = u8(a2)
+    }
+  }
+}
+
+fn im_png_cuatro(f, y: mut [u8], ant: [u8]) {
+  a0: i32 = 0
+  a1: i32 = 0
+  a2: i32 = 0
+  a3: i32 = 0
+  c0: i32 = 0
+  c1: i32 = 0
+  c2: i32 = 0
+  c3: i32 = 0
+  n = len(y) / 4
+  o = y[0..+n * 4]
+  q = ant[0..+n * 4]
+  if f == 1 {
+    for j in 0..n {
+      a0 = a0 + i32(o[j * 4]) & 255
+      a1 = a1 + i32(o[j * 4 + 1]) & 255
+      a2 = a2 + i32(o[j * 4 + 2]) & 255
+      a3 = a3 + i32(o[j * 4 + 3]) & 255
+      o[j * 4] = u8(a0)
+      o[j * 4 + 1] = u8(a1)
+      o[j * 4 + 2] = u8(a2)
+      o[j * 4 + 3] = u8(a3)
+    }
+  } else if f == 3 {
+    for j in 0..n {
+      a0 = (a0 + i32(q[j * 4]) >> 1) + i32(o[j * 4]) & 255
+      a1 = (a1 + i32(q[j * 4 + 1]) >> 1) + i32(o[j * 4 + 1]) & 255
+      a2 = (a2 + i32(q[j * 4 + 2]) >> 1) + i32(o[j * 4 + 2]) & 255
+      a3 = (a3 + i32(q[j * 4 + 3]) >> 1) + i32(o[j * 4 + 3]) & 255
+      o[j * 4] = u8(a0)
+      o[j * 4 + 1] = u8(a1)
+      o[j * 4 + 2] = u8(a2)
+      o[j * 4 + 3] = u8(a3)
+    }
+  } else {
+    for j in 0..n {
+      b0 = i32(q[j * 4])
+      b1 = i32(q[j * 4 + 1])
+      b2 = i32(q[j * 4 + 2])
+      b3 = i32(q[j * 4 + 3])
+      a0 = im_paeth(a0, b0, c0) + i32(o[j * 4]) & 255
+      a1 = im_paeth(a1, b1, c1) + i32(o[j * 4 + 1]) & 255
+      a2 = im_paeth(a2, b2, c2) + i32(o[j * 4 + 2]) & 255
+      a3 = im_paeth(a3, b3, c3) + i32(o[j * 4 + 3]) & 255
+      c0 = b0
+      c1 = b1
+      c2 = b2
+      c3 = b3
+      o[j * 4] = u8(a0)
+      o[j * 4 + 1] = u8(a1)
+      o[j * 4 + 2] = u8(a2)
+      o[j * 4 + 3] = u8(a3)
+    }
+  }
+}
+
+// Deshace el filtro de una fila. `ant` es la de encima, ya deshecha, o ceros.
+fn im_png_fila(f, bpp, y: mut [u8], ant: [u8]) {
+  n = len(y)
+  q = ant[0..+n]
+  if f == 2 {
+    for j in 0..n { y[j] = y[j] + q[j] }
+  } else if f > 0 && bpp == 3 { im_png_tres(f, y, q) } else if f > 0 && bpp == 4 { im_png_cuatro(f, y, q) } else if f > 0 {
+    for j in 0..n {
+      a: i32 = 0
+      c: i32 = 0
+      if j >= bpp {
+        a = i32(y[j - bpp])
+        c = i32(q[j - bpp])
+      }
+      b = i32(q[j])
+      v = f == 1 ? a : f == 3 ? a + b >> 1 : im_paeth(a, b, c)
+      y[j] = u8(i32(y[j]) + v)
+    }
+  }
+}
+
+// Los píxeles de una fila, en `y` desde `en` y de `paso` en `paso`.
+fn im_png_pinta(t, bits, r: [u8], pal: [u8; 768], y: mut [u8], en, paso, w) {
+  if bits == 8 && paso == 1 && t == 2 { im_copia(r, y[en * 3..+w * 3]) } else if bits == 8 && paso == 1 && t == 6 {
+    o = y[en * 3..+w * 3]
+    a = r[0..+w * 4]
+    for j in 0..w {
+      o[j * 3] = a[j * 4]
+      o[j * 3 + 1] = a[j * 4 + 1]
+      o[j * 3 + 2] = a[j * 4 + 2]
+    }
+  } else if t == 2 || t == 6 {
+    b = bits >> 3
+    n = (t == 2 ? 3 : 4) * b
+    for j in 0..w {
+      o = y[(en + j * paso) * 3..+3]
+      o[0] = r[j * n]
+      o[1] = r[j * n + b]
+      o[2] = r[j * n + 2 * b]
+    }
+  } else {
+    n = (t == 4 ? 2 : 1) * bits
+    m = (1 << (bits & 15)) - 1
+    for j in 0..w {
+      o = y[(en + j * paso) * 3..+3]
+      b = j * n
+      c = u64(r[b >> 3])
+      v = bits < 8 ? c >> 8 - bits - (b & 7) & m : c
+      if t == 3 {
+        o[0] = pal[v * 3]
+        o[1] = pal[v * 3 + 1]
+        o[2] = pal[v * 3 + 2]
+      } else {
+        g = u8(bits < 8 ? v * 255 / m : v)
+        o[0] = g
+        o[1] = g
+        o[2] = g
+      }
+    }
+  }
+}
+
+fn im_png(x: [u8], h, w, y: mut [u8]) -> bool {
+  pal = new [u8; 768]
+  z = new [u8; len(x) + 32]
+  bits = im_u8(x, 24)
+  t = im_u8(x, 25)
+  trenza = im_u8(x, 28)
+  can = t == 2 ? 3 : t == 4 ? 2 : t == 6 ? 4 : 1
+  ok = (t == 0 || t == 2 || t == 3 || t == 4 || t == 6) && (bits == 8 || bits == 16 && t != 3 || (bits == 1 || bits == 2 || bits == 4) && (t == 0 || t == 3))
+  ok = ok && im_be2(x, 26) == 0 && trenza < 2
+  // Los trozos: la paleta y los datos, que van seguidos.
+  p = 33
+  nz = 0
+  colores = 0
+  while ok && p + 12 <= len(x) {
+    n = im_be4(x, p)
+    q = im_be4(x, p + 4)
+    ok = p + 12 + n <= len(x) || q == 0x49444154
+    n = min(n, len(x) - p - 8)
+    if ok && q == 0x49444154 {
+      im_copia(x[p + 8..+n], z[nz..+n])
+      nz += n
+    } else if ok && q == 0x504c5445 {
+      ok = n % 3 == 0 && n <= 768 && im_crc(x[p + 4..+n + 4]) == im_be4(x, p + 8 + n)
+      if ok { im_copia(x[p + 8..+n], pal[0..+n]) }
+      colores = n
+    }
+    p = q == 0x49454e44 ? len(x) : p + 12 + n
+  }
+  ok = ok && (t != 3 || colores > 0)
+  // Lo que ocupan todas las filas, con el byte del filtro de cada una.
+  pasadas = trenza == 1 ? 7 : 1
+  x0 = bytes [0, 4, 0, 2, 0, 1, 0]
+  y0 = bytes [0, 0, 4, 0, 2, 0, 1]
+  dx = bytes [8, 8, 4, 4, 2, 2, 1]
+  dy = bytes [8, 8, 8, 4, 4, 2, 2]
+  total = 0
+  for k in 0..pasadas {
+    sw = trenza == 1 ? (w + u64(dx[k]) - 1 - u64(x0[k])) / u64(dx[k]) : w
+    sh = trenza == 1 ? (h + u64(dy[k]) - 1 - u64(y0[k])) / u64(dy[k]) : h
+    total += sw > 0 ? sh * ((sw * can * bits + 7 >> 3) + 1) : 0
+  }
+  fila = w * can * bits + 7 >> 3
+  r = new [u8; ok ? total + 16 : 1]
+  cero = new [u8; fila]
+  if ok { ok = im_zlib(z, nz, r, total) }
+  if ok {
+    a = 0
+    bpp = max(can * bits >> 3, 1)
+    for k in 0..pasadas {
+      sw = trenza == 1 ? (w + u64(dx[k]) - 1 - u64(x0[k])) / u64(dx[k]) : w
+      sh = trenza == 1 ? (h + u64(dy[k]) - 1 - u64(y0[k])) / u64(dy[k]) : h
+      n = sw * can * bits + 7 >> 3
+      if sw > 0 {
+        for i in 0..sh {
+          f = u64(r[a])
+          ok = ok && f < 5
+          if i == 0 { im_png_fila(f, bpp, r[a + 1..+n], cero) } else {
+            split r at a as pre, post { im_png_fila(f, bpp, post[1..+n], pre[a - n..+n]) }
+          }
+          if trenza == 1 { im_png_pinta(t, bits, r[a + 1..+n], pal, y, (u64(y0[k]) + i * u64(dy[k])) * w + u64(x0[k]), u64(dx[k]), sw) } else { im_png_pinta(t, bits, r[a + 1..+n], pal, y, i * w, 1, w) }
+          a += n + 1
+        }
+      }
+    }
+  }
+  return ok
+}

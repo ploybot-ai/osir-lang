@@ -21,8 +21,11 @@
 //! - Si algún índice no se puede acotar, los límites no se cumplen o el tramo de la salida no
 //!   son filas enteras, corre el cuerpo de siempre, elemento a elemento, que atrapa igual.
 
+mod bloques;
 pub(crate) mod matrices;
+mod ventana;
 
+use super::porque::{EXACTA, LARGO, Motivo, N_CALCULADO, NO_CABE, NO_ES_PRODUCTO, NO_ES_SUMA, SIN_FILAS, SIN_FOLD, SUBNORMALES, VARIOS_FOLD};
 use super::*;
 use crate::layout::civic::{BandPartition as Reparto, TileCell as Celda, verify_write_coverage as cubre};
 
@@ -249,8 +252,8 @@ pub(super) fn corto(start: &Expr, end: &Expr) -> Option<std::ops::Range<u64>> {
 }
 
 /// Recorre el cuerpo de un `fold`: apunta de qué depende cada lectura y da la dependencia de
-/// su `yield`, o `None` si hay algún nodo que no cabe en una tesela.
-fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: &mut Vec<Dep>) -> Option<Dep> {
+/// su `yield`, o qué nodo no cabe en una tesela.
+fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: &mut Vec<Dep>) -> Result<Dep, Motivo> {
     let reg = m.region(body);
     for nid in &reg.nodes {
         let node = m.node(*nid);
@@ -260,12 +263,12 @@ fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: 
                 let mut dentro = dep.clone();
                 dentro.insert(idx_var.clone(), Dep::default());
                 let mut d = dep_expr(init, &dep);
-                for _ in corto(start, end)? {
+                for _ in corto(start, end).ok_or(Motivo { que: LARGO, nodo: Some(*nid) })? {
                     d = d.mas(recorre(m, *body, dentro.clone(), lecturas)?);
                 }
                 d
             }
-            k => operandos(k)?.into_iter().fold(Dep::default(), |d, a| {
+            k => operandos(k).ok_or(Motivo { que: NO_CABE, nodo: Some(*nid) })?.into_iter().fold(Dep::default(), |d, a| {
                 dep_lecturas(a, &dep, lecturas);
                 d.mas(dep_expr(a, &dep))
             }),
@@ -274,7 +277,7 @@ fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: 
             dep.insert(b.clone(), d.clone());
         }
     }
-    Some(terminator_exprs(&reg.term).into_iter().fold(Dep::default(), |d, e| {
+    Ok(terminator_exprs(&reg.term).into_iter().fold(Dep::default(), |d, e| {
         dep_lecturas(e, &dep, lecturas);
         d.mas(dep_expr(e, &dep))
     }))
@@ -282,16 +285,19 @@ fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: 
 
 /// Si el `fold` lee algo que solo cambia con `o` y algo que solo cambia con `t`, y nada que
 /// cambie con los dos, los cocientes de `t` que hacen falta iguales para compartir lecturas.
-fn comparte(m: &Module, body: RegionId, idx_var: &str, dep: &HashMap<String, Dep>) -> Option<BTreeSet<String>> {
+fn comparte(m: &Module, body: RegionId, idx_var: &str, dep: &HashMap<String, Dep>) -> Result<BTreeSet<String>, Motivo> {
     let mut dep = dep.clone();
     dep.insert(idx_var.to_string(), Dep::de(DE_K));
     let mut lecturas = Vec::new();
     recorre(m, body, dep, &mut lecturas)?;
     let hay = |de: u8| lecturas.iter().any(|d| d.sin_grupos() == de);
-    if !hay(DE_O | DE_K) || !hay(DE_T | DE_K) || lecturas.iter().any(|d| d.de & (DE_T | DE_O) == DE_T | DE_O) {
-        return None;
+    if lecturas.iter().any(|d| d.de & (DE_T | DE_O) == DE_T | DE_O) {
+        return Err(Motivo::suelto("una lectura del `fold` cambia a la vez con la fila `e / n` y con la columna `e % n` de la salida"));
     }
-    Some(lecturas.into_iter().filter(|d| d.de & DE_T == 0).flat_map(|d| d.grupos).collect())
+    if !hay(DE_O | DE_K) || !hay(DE_T | DE_K) {
+        return Err(Motivo::suelto("el `fold` no lee unos datos que solo cambien con la fila de la salida y otros que solo cambien con la columna"));
+    }
+    Ok(lecturas.into_iter().filter(|d| d.de & DE_T == 0).flat_map(|d| d.grupos).collect())
 }
 
 /// Si `e` es `t` o un resto suyo, los divisores de esos restos.
@@ -313,7 +319,7 @@ fn nombra(e: &Expr, de: &HashSet<&String>) -> bool {
 }
 
 /// `varias`: si admite más de una suma. `matriz`: si el `fold` no se va a repartir entre los 32 hilos ([`matrices`]).
-fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool) -> Option<Forma> {
+fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool) -> Result<Forma, Motivo> {
     let con_grupos = !std::env::var("OSIR_GPU_TESELA_LOTES").is_ok_and(|v| v == "0");
     let reg = m.region(body);
     let dentro: HashSet<&String> = reg.nodes.iter().flat_map(|n| &m.node(*n).bindings).collect();
@@ -335,51 +341,59 @@ fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool
     };
     for nid in &reg.nodes {
         let node = m.node(*nid);
-        let [b] = node.bindings.as_slice() else { return None };
+        let no = |que| Motivo { que, nodo: Some(*nid) };
+        let [b] = node.bindings.as_slice() else { return Err(no(NO_CABE)) };
         if let NodeKind::Fold { start, end, init, idx_var: k, body: fb, .. } = &node.kind {
             let extremos = dep_expr(start, &dep).mas(dep_expr(end, &dep));
-            if (!folds.is_empty() && !varias)
-                || extremos.sin_grupos() != 0
-                || dep_expr(init, &dep).de != 0
-                || !(matriz || fold_reads_contiguous(m, *fb, k, false))
-            {
-                return None;
+            if !folds.is_empty() && !varias {
+                return Err(no(VARIOS_FOLD));
             }
-            iguales.extend(comparte(m, *fb, k, &dep)?);
+            // Si no se sabe qué es la fila o qué es la columna, lo que falle desde aquí es por eso.
+            let o_filas = |que| no(if t.is_none() || o.is_none() { SIN_FILAS } else { que });
+            if extremos.sin_grupos() != 0 {
+                return Err(o_filas("las vueltas del `fold` cambian de una salida a otra"));
+            }
+            if dep_expr(init, &dep).de != 0 {
+                return Err(o_filas("el valor inicial del `fold` cambia de una salida a otra"));
+            }
+            if !(matriz || fold_reads_contiguous(m, *fb, k, false)) {
+                return Err(no("el `fold` no lee sus datos seguidos"));
+            }
+            iguales.extend(comparte(m, *fb, k, &dep).map_err(|m| if m.nodo.is_some() { m } else { o_filas(m.que) })?);
             iguales.extend(extremos.grupos);
             folds.push(*nid);
             de_fold.insert(b);
             dep.insert(b.clone(), Dep::de(DE_T | DE_O));
             continue;
         }
-        let mut d = operandos(&node.kind)?.into_iter().fold(Dep::default(), |d, a| d.mas(dep_expr(a, &dep)));
+        let mut d = operandos(&node.kind).ok_or(no(NO_CABE))?.into_iter().fold(Dep::default(), |d, a| d.mas(dep_expr(a, &dep)));
         let mut dado = false;
         match &node.kind {
             NodeKind::Cast { target_ty: TypeExpr::Int { signed: false, width, .. }, value } if var_en(value, &es_e) => {
                 e32 |= int_bits(*width) < 64;
                 if int_bits(*width) < 32 {
-                    return None;
+                    return Err(no("el índice de la salida pasa por menos de 32 bits"));
                 }
                 es_e.insert(b.clone());
             }
             NodeKind::PrimOp { name, args, .. } if args.len() == 2 => {
-                let (ty, op) = name.split_once('.')?;
+                let (ty, op) = name.split_once('.').ok_or(no(NO_CABE))?;
                 let es_n = |e: &Expr| n.as_ref().is_none_or(|n| n == e) && de_fuera(e);
                 let es_t = |e: &Expr| matches!((e, &t), (Expr::Var(v), Some((t, _))) if v == t);
                 match op {
                     "div" if t.is_none() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
                         n = Some(args[1].clone());
-                        t = Some((b.clone(), prefix_type(ty)?));
+                        t = Some((b.clone(), prefix_type(ty).ok_or(no(NO_CABE))?));
                         (d, dado) = (Dep::de(DE_T), true);
                         restos.insert(b, vec![]);
                     }
                     "rem" if o.is_none() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
                         n = Some(args[1].clone());
-                        o = Some((b.clone(), prefix_type(ty)?));
+                        o = Some((b.clone(), prefix_type(ty).ok_or(no(NO_CABE))?));
                         (d, dado) = (Dep::de(DE_O), true);
                     }
                     "rem" if de_fuera(&args[1]) && resto_de(&args[0], &restos).is_some() => {
-                        let ms = [resto_de(&args[0], &restos)?.as_slice(), &[&args[1]]].concat();
+                        let ms = [resto_de(&args[0], &restos).ok_or(no(NO_CABE))?.as_slice(), &[&args[1]]].concat();
                         restos.insert(b, ms);
                     }
                     // Un cociente de `t`: igual en todo un grupo de filas.
@@ -395,7 +409,7 @@ fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool
                         }
                     }
                     "sub" if o.is_none() && var_en(&args[0], &es_e) && var_en(&args[1], &tn) => {
-                        o = Some((b.clone(), prefix_type(ty)?));
+                        o = Some((b.clone(), prefix_type(ty).ok_or(no(NO_CABE))?));
                         (d, dado) = (Dep::de(DE_O), true);
                     }
                     _ => {}
@@ -406,7 +420,7 @@ fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool
         dep.insert(b.clone(), d);
         if !dado {
             // Con varias sumas, lo que no depende de ninguna va delante de todas.
-            let usa = operandos(&node.kind)?.into_iter().any(|e| nombra(e, &de_fold));
+            let usa = operandos(&node.kind).ok_or(no(NO_CABE))?.into_iter().any(|e| nombra(e, &de_fold));
             if usa || (!varias && !folds.is_empty()) {
                 de_fold.insert(b);
                 despues.push(*nid);
@@ -421,15 +435,31 @@ fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool
             grupos.push(g.clone());
         }
     }
-    (!folds.is_empty()).then_some(())?;
-    Some(Forma { n: n?, t, o, e32, antes, folds, despues, iguales, grupos })
+    if folds.is_empty() {
+        return Err(Motivo::suelto(SIN_FOLD));
+    }
+    Ok(Forma { n: n.ok_or(Motivo::suelto(SIN_FILAS))?, t, o, e32, antes, folds, despues, iguales, grupos })
 }
 
 /// Un número o un argumento del kernel (`@` y su buffer), para que lo lea el runtime.
-fn dato(k: &KernelBuilder, bufs: &[MetalBuffer], v: &str) -> Option<String> {
-    let v = v.trim_start_matches("((ulong)(").trim_end_matches("))");
-    if v.strip_suffix("ul").is_some_and(|d| d.bytes().all(|c| c.is_ascii_digit())) {
-        return Some(v.trim_end_matches("ul").to_string());
+fn dato(k: &KernelBuilder, bufs: &[MetalBuffer], mut v: &str) -> Option<String> {
+    loop {
+        v = v.trim();
+        if let Some(s) = v.strip_prefix("((ulong)(").and_then(|s| s.strip_suffix("))")) {
+            v = s;
+        } else if let Some(s) = v.strip_prefix("static_cast<ulong>(").and_then(|s| s.strip_suffix(')')) {
+            v = s;
+        } else if let Some(s) = v.strip_prefix("static_cast<uint>(").and_then(|s| s.strip_suffix(')')) {
+            v = s;
+        } else if let Some(s) = v.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            v = s;
+        } else {
+            break;
+        }
+    }
+    let num = v.strip_suffix("ul").or_else(|| v.strip_suffix('u')).unwrap_or(v);
+    if !num.is_empty() && num.bytes().all(|c| c.is_ascii_digit()) {
+        return Some(num.to_string());
     }
     let nombre = &k.captures.iter().find(|(_, msl, _)| msl == v)?.0;
     Some(format!("@{}", bufs.iter().position(|b| *b == MetalBuffer::Capture(nombre.clone()))?))
@@ -449,11 +479,15 @@ impl FnLowerer<'_> {
         threads: &MetalThreads,
     ) -> Option<(String, MetalKernel, bool)> {
         // En CUDA, lo de varias sumas reordena lo de antes de ellas: solo si con una no basta.
-        if let Some(filas @ (Filas::Cadenas { .. } | Filas::Matrices { .. })) = self.out.tesela {
+        if self.out.tesela == Some(Filas::Ventana) {
+            return self.ventana(nid, (out_name, out_ty), idx_var, body, types, name, threads);
+        }
+        if let Some(filas @ (Filas::Cadenas { .. } | Filas::Matrices { .. } | Filas::Bloques)) = self.out.tesela {
             return self.matrices(nid, (out_name, out_ty), idx_var, body, types, name, threads, filas);
         }
         let f = analiza(self.m, body, idx_var, self.out.tesela.is_some(), false)
-            .or_else(|| if cuda() { analiza(self.m, body, idx_var, true, false).filter(|f| f.iguales.is_empty()) } else { None })?;
+            .ok()
+            .or_else(|| if cuda() { analiza(self.m, body, idx_var, true, false).ok().filter(|f| f.iguales.is_empty()) } else { None })?;
         let Tamano { mut una, formas: mut varias, por_pesos, partes, sola } = match self.out.tesela {
             // Con la variable, las que diga, todas en un kernel.
             Some(_) if !f.iguales.is_empty() || std::env::var_os("OSIR_GPU_TESELA").is_some() => return None,
@@ -463,7 +497,7 @@ impl FnLowerer<'_> {
                     Filas::Una => (EN_METAL.0, 1),
                     Filas::Dos => (EN_METAL.0, 2),
                     Filas::Varias => EN_METAL,
-                    Filas::Cadenas { .. } | Filas::Matrices { .. } => return None,
+                    Filas::Cadenas { .. } | Filas::Matrices { .. } | Filas::Bloques | Filas::Ventana => return None,
                 };
                 Tamano { una: r, formas: vec![(r, t)], por_pesos: true, partes: None, sola: Some(t > 1) }
             }
@@ -1432,7 +1466,7 @@ fn analiza_sin_bucles(m: &Module, body: RegionId, idx_var: &str) -> Option<Forma
         recoge_lecturas_sin_bucles(e, &dep, &mut lecturas_o, &mut lecturas_t, &mut prelecturas, true);
     }
     let (n, t, o) = (n?, t?, o?);
-    if lecturas_o < 3 || lecturas_t < 3 {
+    if lecturas_o < 3 || lecturas_t < 3 || prelecturas.len() > 32 {
         return None;
     }
     // Omite los cast/mul auxiliares de `e -> (t, o)` (`wrap`, sin trampas) que ya nadie lee.
@@ -1627,6 +1661,12 @@ impl FnLowerer<'_> {
             caps.iter().for_each(|c| mira += &format!("\tosir_lo = min(osir_lo, osir_mag({c}) - 1u);\n"));
             sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
         }
+        let hilos: u32 = match &f.n {
+            Expr::Lit(Literal::UInt(c), _) if *c <= 64 => 64,
+            Expr::Lit(Literal::UInt(c), _) if *c <= 128 => 128,
+            _ => SIN_BUCLES_HILOS,
+        };
+        let min_cols: u64 = u64::from((hilos / 2).max(32));
         let base = if k.ranged { "osir_base" } else { "0ul" };
         let fname = self.func.name.clone();
         let mut text = String::new();
@@ -1640,9 +1680,9 @@ impl FnLowerer<'_> {
              {extra}\
              \tuint osir_hilos [[threads_per_grid]],\n\
              \tuint osir_tid [[thread_position_in_grid]]) {{\n\
-             \t// osir-grupo {SIN_BUCLES_HILOS} {SIN_BUCLES_HILOS} {SIN_BUCLES_FILAS} {cuantas}: hilos de cada grupo, columnas y filas por tesela\n\
+             \t// osir-grupo {hilos} {hilos} {SIN_BUCLES_FILAS} {cuantas}: hilos de cada grupo, columnas y filas por tesela\n\
              {sub_decl}{mira}\
-             \tconst uint osir_lid = osir_tid % {SIN_BUCLES_HILOS}u;\n\
+             \tconst uint osir_lid = osir_tid % {hilos}u;\n\
              \tconst ulong osir_ini = {base};\n\
              \tconst ulong osir_fin = osir_ini + (ulong)n;\n\
              \tconst ulong osir_n = (ulong)({n_msl});\n\
@@ -1653,14 +1693,14 @@ impl FnLowerer<'_> {
              \tosir_ok = osir_ok && (osir_una || (osir_ini == osir_ta * osir_n && osir_fin == (osir_tb + 1ul) * osir_n));\n\
              \tconst ulong osir_oa = osir_una ? osir_ini - osir_ta * osir_n : 0ul;\n\
              \tconst ulong osir_ob = osir_una ? osir_fin - osir_ta * osir_n : osir_n;\n\
-             \tosir_ok = osir_ok && (osir_ob - osir_oa >= 128ul);\n\
+             \tosir_ok = osir_ok && (osir_ob - osir_oa >= {min_cols}ul);\n\
              \tif (osir_ok) {{\n\
-             \t\tconst ulong osir_no = (osir_ob - osir_oa + {mas_h}ul) / {SIN_BUCLES_HILOS}ul;\n\
+             \t\tconst ulong osir_no = (osir_ob - osir_oa + {mas_h}ul) / {hilos}ul;\n\
              \t\tconst ulong osir_nt = (osir_tb - osir_ta + {SIN_BUCLES_FILAS}ul) / {SIN_BUCLES_FILAS}ul;\n\
              \t\tconst ulong osir_fin_k = osir_no * osir_nt;\n\
-             \t\tconst ulong osir_salto = (ulong)((osir_hilos + {mas_h}u) / {SIN_BUCLES_HILOS}u);\n\
-             \t\tfor (ulong osir_k = (ulong)(osir_tid / {SIN_BUCLES_HILOS}u); osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
-             \t\t\tconst ulong osir_o = osir_oa + (ulong)((uint)osir_k % (uint)osir_no) * {SIN_BUCLES_HILOS}ul + (ulong)osir_lid;\n\
+             \t\tconst ulong osir_salto = (ulong)((osir_hilos + {mas_h}u) / {hilos}u);\n\
+             \t\tfor (ulong osir_k = (ulong)(osir_tid / {hilos}u); osir_k < osir_fin_k; osir_k += osir_salto) {{\n\
+             \t\t\tconst ulong osir_o = osir_oa + (ulong)((uint)osir_k % (uint)osir_no) * {hilos}ul + (ulong)osir_lid;\n\
              \t\t\tconst ulong osir_t0 = osir_ta + (ulong)((uint)osir_k / (uint)osir_no) * {SIN_BUCLES_FILAS}ul;\n\
              \t\t\tif (osir_o < osir_ob && osir_t0 <= osir_tb) {{\n\
              \t\t\t\tconst ulong osir_t1 = osir_t0 + {mas_f}ul <= osir_tb ? osir_t0 + {mas_f}ul : osir_tb;\n\
@@ -1688,7 +1728,7 @@ impl FnLowerer<'_> {
              {sub_flag}\
              }}\n",
             desc = describe(&bufs),
-            mas_h = SIN_BUCLES_HILOS - 1,
+            mas_h = hilos - 1,
             mas_f = SIN_BUCLES_FILAS - 1,
             guardas = guardas.join(" && "),
         );
@@ -1703,5 +1743,452 @@ impl FnLowerer<'_> {
             tile: 0,
         };
         Some((text, kernel, k.subn, usa_bloques))
+    }
+
+    /// Agrupa de cuatro en cuatro elementos consecutivos un `par_for` sin bucles ni ramas en Metal:
+    /// amortiza una división de fila `e / n` entre 4 elementos, saca fuera las comprobaciones de
+    /// límites mediante `Spec` y deja cargas y escrituras seguidas vectorizables (`float4`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn par_for_por_cuatro(
+        &self,
+        nid: NodeId,
+        (out_name, out_ty): (&str, &TypeExpr),
+        idx_var: &str,
+        body: RegionId,
+        types: &HashMap<String, TypeExpr>,
+        name: &str,
+        threads: &MetalThreads,
+    ) -> Option<(String, MetalKernel, bool, bool)> {
+        let f = analiza_por_cuatro(self.m, body, idx_var)?;
+        let u64t = TypeExpr::u64_wrap();
+        let mut k = KernelBuilder::new(self.m, &self.func.name, types, &self.out.records);
+        k.ranged = self.out.ranged;
+        k.mira_entradas = region_usa_mira_entradas(self.m, body);
+        k.una_version = true;
+        let tout = k.ty(out_ty).ok()?;
+        let hints = [Some(out_ty.clone())];
+
+        const CORTE_1: &str = "// osir-c4-1";
+        const CORTE_2: &str = "// osir-c4-2";
+        const CORTE_3: &str = "// osir-c4-3";
+
+        // 1. Cuerpo elemento a elemento (tramos cortos < 256 o colas/fronteras de fila).
+        k.locals.insert(idx_var.to_string(), ("idx".into(), u64t.clone()));
+        let ys = k.body(body, &hints).ok()?;
+        let [(y, yt)] = ys.as_slice() else { return None };
+        if k.lanes || k.ty(yt).ok()? != tout || !k.atomic_slices.is_empty() {
+            return None;
+        }
+        k.push(format!("out_buf[gid] = {y};"));
+        k.push(CORTE_1);
+
+        // 2. Cálculos que solo dependen de la fila `osir_t` (una vez cada 4 elementos).
+        k.locals.clear();
+        let n_msl = match &f.div {
+            Some(d) => Some(k.expr(&d.n, Some(&u64t)).ok()?.0),
+            None => None,
+        };
+        k.depth = 3;
+        if let Some(d) = &f.div {
+            let tc = k.ty(&d.t.1).ok()?;
+            let tv = if tc == "ulong" {
+                "osir_t".to_string()
+            } else {
+                k.tmp(&tc, format!("static_cast<{tc}>(osir_t)"))
+            };
+            k.locals.insert(d.t.0.clone(), (tv, d.t.1.clone()));
+        }
+        k.nodos(body, &f.solo_t).ok()?;
+        let base_locals = k.locals.clone();
+        k.push(CORTE_2);
+
+        // 3. Bucle de 4 elementos sin comprobaciones de límites (`Spec`).
+        k.depth = 5;
+        k.locals.clone_from(&base_locals);
+        k.spec = Some(Spec::new(k.next));
+        k.sin_cota = false;
+        k.pon_cota("osir_e", "osir_e0".into(), "(osir_e0 + 3ul)".into());
+        k.locals.insert(idx_var.to_string(), ("osir_e".into(), u64t.clone()));
+        if let Some(d) = &f.div
+            && let Some((o_name, o_ty)) = &d.o
+        {
+            let oc = k.ty(o_ty).ok()?;
+            let ov = if oc == "ulong" {
+                "osir_o".to_string()
+            } else {
+                let v = k.tmp(&oc, format!("static_cast<{oc}>(osir_o)"));
+                k.pon_cota(&v, "osir_o0".into(), "(osir_o0 + 3ul)".into());
+                v
+            };
+            k.pon_cota("osir_o", "osir_o0".into(), "(osir_o0 + 3ul)".into());
+            k.locals.insert(o_name.clone(), (ov, o_ty.clone()));
+        }
+        k.nodos(body, &f.con_k).ok()?;
+        let ys_fast = k.salida(body, &hints).ok()?;
+        let [(yf, yft)] = ys_fast.as_slice() else { return None };
+        if k.ty(yft).ok()? != tout {
+            return None;
+        }
+        k.push(format!("out_buf[(uint)osir_g0 + osir_j] = {yf};"));
+        let spec = k.spec.take()?;
+        if k.sin_cota || spec.accesos == 0 {
+            return None;
+        }
+        let mut guardas = Vec::new();
+        for g in spec.guardas {
+            if !guardas.contains(&g) {
+                guardas.push(g);
+            }
+        }
+        if guardas.is_empty() {
+            return None;
+        }
+        k.push(CORTE_3);
+
+        // 4. Bucle de 4 elementos con comprobaciones (si falla alguna guarda de `Spec`).
+        k.depth = 5;
+        k.locals.clone_from(&base_locals);
+        k.locals.insert(idx_var.to_string(), ("osir_e".into(), u64t.clone()));
+        if let Some(d) = &f.div
+            && let Some((o_name, o_ty)) = &d.o
+        {
+            let oc = k.ty(o_ty).ok()?;
+            let ov = if oc == "ulong" {
+                "osir_o".to_string()
+            } else {
+                k.tmp(&oc, format!("static_cast<{oc}>(osir_o)"))
+            };
+            k.locals.insert(o_name.clone(), (ov, o_ty.clone()));
+        }
+        k.nodos(body, &f.con_k).ok()?;
+        let ys_slow = k.salida(body, &hints).ok()?;
+        let [(ys_v, yst)] = ys_slow.as_slice() else { return None };
+        if k.ty(yst).ok()? != tout {
+            return None;
+        }
+        k.push(format!("out_buf[(uint)osir_g0 + osir_j] = {ys_v};"));
+
+        k.finish();
+
+        let p1 = k.lines.iter().position(|l| l.trim_start() == CORTE_1)?;
+        let p2 = k.lines.iter().position(|l| l.trim_start() == CORTE_2)?;
+        let p3 = k.lines.iter().position(|l| l.trim_start() == CORTE_3)?;
+        let siempre = k.lines[..p1].join("\n");
+        let solo_t = k.lines[p1 + 1..p2].join("\n");
+        let fast = k.lines[p2 + 1..p3].join("\n");
+        let slow = k.lines[p3 + 1..].join("\n");
+
+        let mut bufs = vec![MetalBuffer::Slice { name: out_name.to_string(), write: true }, MetalBuffer::Count];
+        let (extra, xb) = k.extra_params(bufs.len()).ok()?;
+        bufs.extend(xb);
+        let (sub_decl, mut sub_flag) = k.subn_wrap("\t");
+        let usa_bloques = k.mira_entradas && k.subn;
+        let mut mira = String::new();
+        if usa_bloques {
+            mira.push_str("\tuint osir_lo = 0xffffffffu;\n");
+            let mut caps: Vec<String> = k.capturas_f32().into_iter().collect();
+            caps.sort();
+            caps.iter().for_each(|c| mira += &format!("\tosir_lo = min(osir_lo, osir_mag({c}) - 1u);\n"));
+            sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
+        }
+        let base = if k.ranged { "osir_base" } else { "0ul" };
+        let fname = self.func.name.clone();
+        let (n_decl, misma_cond, fila_vars, o_decl) = match (&f.div, &n_msl) {
+            (Some(d), Some(nm)) => (
+                format!("\tconst ulong osir_n = (ulong)({nm});\n"),
+                "osir_g0 + 3ul < (ulong)n && osir_n != 0ul && osir_n <= 4294967295ul && osir_e0 <= 4294967292ul && ((ulong)((uint)osir_e0 % (uint)osir_n) + 3ul < osir_n)",
+                "\t\t\t\tconst ulong osir_t = (ulong)((uint)osir_e0 / (uint)osir_n);\n\
+                 \t\t\t\tconst ulong osir_o0 = osir_e0 - osir_t * osir_n;\n\
+                 \t\t\t\t(void)osir_o0;\n",
+                if d.o.is_some() { "\t\t\t\t\t\tconst ulong osir_o = osir_o0 + (ulong)osir_j;\n" } else { "" },
+            ),
+            _ => (
+                String::new(),
+                "osir_g0 + 3ul < (ulong)n && osir_e0 <= 18446744073709551612ul",
+                "",
+                "",
+            ),
+        };
+        let mut text = String::new();
+        let _ = writeln!(
+            text,
+            "// Generic Metal kernel lowered from RVSDG `par_for` in `{fname}`, de cuatro en cuatro\n\
+             // Buffers: {desc}\n\
+             kernel void {name}(\n\
+             \tdevice {tout}* __restrict__ out_buf [[buffer(0)]],\n\
+             \tconstant uint& n [[buffer(1)]],\n\
+             {extra}\
+             \tuint osir_hilos [[threads_per_grid]],\n\
+             \tuint osir_tid [[thread_position_in_grid]]) {{\n\
+             \t// osir-grupo 64 256 1 0: hilos de cada grupo, elementos por grupo\n\
+             {sub_decl}{mira}\
+             \tconst ulong osir_ini = {base};\n\
+             {n_decl}\
+             \tif (n < 256u) {{\n\
+             \t\tfor (ulong osir_k = (ulong)osir_tid; osir_k < (ulong)n; osir_k += (ulong)osir_hilos) {{\n\
+             \t\t\tconst uint gid = (uint)osir_k;\n\
+             \t\t\tconst ulong idx = osir_ini + (ulong)gid;\n\
+             \t\t\t(void)idx;\n\
+             \t\t\t{{\n{siempre}\n\t\t\t}}\n\
+             \t\t}}\n\
+             \t}} else {{\n\
+             \t\tfor (ulong osir_g0 = (ulong)osir_tid * 4ul; osir_g0 < (ulong)n; osir_g0 += (ulong)osir_hilos * 4ul) {{\n\
+             \t\t\tconst ulong osir_e0 = osir_ini + osir_g0;\n\
+             \t\t\tif ({misma_cond}) {{\n\
+             {fila_vars}{solo_t}\n\
+             \t\t\t\tif ({guardas}) {{\n\
+             \t\t\t\t\t#pragma clang loop unroll(full)\n\
+             \t\t\t\t\tfor (uint osir_j = 0u; osir_j < 4u; ++osir_j) {{\n\
+             \t\t\t\t\t\tconst ulong osir_e = osir_e0 + (ulong)osir_j;\n\
+             \t\t\t\t\t\t(void)osir_e;\n\
+             {o_decl}{fast}\n\
+             \t\t\t\t\t}}\n\
+             \t\t\t\t}} else {{\n\
+             \t\t\t\t\tfor (uint osir_j = 0u; osir_j < 4u; ++osir_j) {{\n\
+             \t\t\t\t\t\tconst ulong osir_e = osir_e0 + (ulong)osir_j;\n\
+             \t\t\t\t\t\t(void)osir_e;\n\
+             {o_decl}{slow}\n\
+             \t\t\t\t\t}}\n\
+             \t\t\t\t}}\n\
+             \t\t\t}} else {{\n\
+             \t\t\t\tfor (uint osir_j = 0u; osir_j < 4u && osir_g0 + (ulong)osir_j < (ulong)n; ++osir_j) {{\n\
+             \t\t\t\t\tconst uint gid = (uint)osir_g0 + osir_j;\n\
+             \t\t\t\t\tconst ulong idx = osir_ini + (ulong)gid;\n\
+             \t\t\t\t\t(void)idx;\n\
+             \t\t\t\t\t{{\n{siempre}\n\t\t\t\t\t}}\n\
+             \t\t\t\t}}\n\
+             \t\t\t}}\n\
+             \t\t}}\n\
+             \t}}\n\
+             {sub_flag}\
+             }}\n",
+            desc = describe(&bufs),
+            guardas = guardas.join(" && "),
+        );
+        let kernel = MetalKernel {
+            function: fname,
+            name: name.to_string(),
+            node: nid,
+            kind: MetalKernelKind::For,
+            threads: threads.clone(),
+            buffers: bufs,
+            lanes: 1,
+            tile: 0,
+        };
+        Some((text, kernel, k.subn, usa_bloques))
+    }
+}
+
+struct DivPorCuatro {
+    n: Expr,
+    t: (String, TypeExpr),
+    o: Option<(String, TypeExpr)>,
+}
+
+struct FormaPorCuatro {
+    div: Option<DivPorCuatro>,
+    solo_t: Vec<NodeId>,
+    con_k: Vec<NodeId>,
+}
+
+fn cuenta_lecturas_expr(e: &Expr, lecturas: &mut usize) {
+    match e {
+        Expr::Index(b, i) => {
+            *lecturas += 1;
+            cuenta_lecturas_expr(b, lecturas);
+            cuenta_lecturas_expr(i, lecturas);
+        }
+        Expr::Field(b, _) => cuenta_lecturas_expr(b, lecturas),
+        _ => {}
+    }
+}
+
+/// Límite de nodos y lecturas para desenrollar 4× un `par_for` sin disparar registros ni compilación JIT.
+const MAX_NODOS_POR_CUATRO: usize = 96;
+const MAX_LECTURAS_POR_CUATRO: usize = 24;
+
+/// Reconoce un `par_for` sin bucles ni ramas que lee al menos un slice, separando si existe
+/// la división de fila `t = e / n` (y resto `o = e % n` o `e - t·n`) y los nodos que solo
+/// dependen de `t` para evaluarlos una vez cada 4 elementos consecutivos.
+fn analiza_por_cuatro(m: &Module, body: RegionId, idx_var: &str) -> Option<FormaPorCuatro> {
+    let reg = m.region(body);
+    if reg.nodes.len() > MAX_NODOS_POR_CUATRO {
+        return None;
+    }
+    let dentro: HashSet<&String> = reg.nodes.iter().flat_map(|n| &m.node(*n).bindings).collect();
+    let mut dep = HashMap::from([(idx_var.to_string(), Dep::de(DE_O))]);
+    let mut es_e = HashSet::from([idx_var.to_string()]);
+    let mut tn = HashSet::<String>::new();
+    let (mut n, mut t, mut o) = (None::<Expr>, None::<(String, TypeExpr)>, None::<(String, TypeExpr)>);
+    let (mut solo_t, mut con_k) = (Vec::<NodeId>::new(), Vec::<NodeId>::new());
+    let mut lecturas = 0usize;
+    let var_en = |e: &Expr, s: &HashSet<String>| matches!(e, Expr::Var(v) if s.contains(v));
+    let de_fuera = |e: &Expr| match e {
+        Expr::Var(v) => !dentro.contains(v) && v != idx_var,
+        Expr::Lit(Literal::UInt(_), _) => true,
+        _ => false,
+    };
+    let es_entero_u32_u64 = |ty: &TypeExpr| {
+        matches!(ty, TypeExpr::Int { signed: false, width: IntWidth::W32 | IntWidth::W64, .. })
+    };
+    let mut vistas_fn = HashSet::new();
+    for &nid in &reg.nodes {
+        let node = m.node(nid);
+        let [b] = node.bindings.as_slice() else { return None };
+        let args: Vec<&Expr> = match &node.kind {
+            NodeKind::Call { callee, args, .. } => {
+                if !funcion_pura_sin_bucles(m, callee, &mut vistas_fn) {
+                    return None;
+                }
+                args.iter().collect()
+            }
+            k => operandos(k)?,
+        };
+        let mut d = args.iter().fold(Dep::default(), |acc, a| acc.mas(dep_expr(a, &dep)));
+        let mut dado = false;
+        match &node.kind {
+            NodeKind::Cast { target_ty: TypeExpr::Int { signed: false, width, .. }, value } if var_en(value, &es_e) => {
+                if int_bits(*width) < 32 {
+                    return None;
+                }
+                es_e.insert(b.clone());
+            }
+            NodeKind::PrimOp { name, args, .. } if args.len() == 2 => {
+                let (ty, op) = name.split_once('.')?;
+                let es_n = |e: &Expr| n.as_ref().is_none_or(|n| n == e) && de_fuera(e);
+                let es_t = |e: &Expr| matches!((e, &t), (Expr::Var(v), Some((tv, _))) if v == tv);
+                match op {
+                    "div" if t.is_none() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
+                        let ty_e = prefix_type(ty)?;
+                        if !es_entero_u32_u64(&ty_e) {
+                            return None;
+                        }
+                        n = Some(args[1].clone());
+                        t = Some((b.clone(), ty_e));
+                        (d, dado) = (Dep::de(DE_T), true);
+                    }
+                    "rem" if o.is_none() && t.is_some() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
+                        let ty_e = prefix_type(ty)?;
+                        if !es_entero_u32_u64(&ty_e) {
+                            return None;
+                        }
+                        o = Some((b.clone(), ty_e));
+                        (d, dado) = (Dep::de(DE_O), true);
+                    }
+                    "mul" if n.is_some() && (es_t(&args[0]) && es_n(&args[1]) || es_t(&args[1]) && es_n(&args[0])) => {
+                        tn.insert(b.clone());
+                    }
+                    "sub" if o.is_none() && t.is_some() && var_en(&args[0], &es_e) && var_en(&args[1], &tn) => {
+                        let ty_e = prefix_type(ty)?;
+                        if !es_entero_u32_u64(&ty_e) {
+                            return None;
+                        }
+                        o = Some((b.clone(), ty_e));
+                        (d, dado) = (Dep::de(DE_O), true);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        for a in &args {
+            cuenta_lecturas_expr(a, &mut lecturas);
+        }
+        dep.insert(b.clone(), d.clone());
+        if !dado {
+            // Si `solo_t` lee memoria sin cotas, la comprobación se mantiene antes del bucle de 4.
+            if t.is_some() && d.de & DE_O == 0 {
+                solo_t.push(nid);
+            } else {
+                con_k.push(nid);
+            }
+        }
+    }
+    for e in terminator_exprs(&reg.term) {
+        cuenta_lecturas_expr(e, &mut lecturas);
+    }
+    if lecturas == 0 || lecturas > MAX_LECTURAS_POR_CUATRO {
+        return None;
+    }
+    let div = match (n, t) {
+        (Some(n), Some(t)) => Some(DivPorCuatro { n, t, o }),
+        _ => None,
+    };
+    Some(FormaPorCuatro { div, solo_t, con_k })
+}
+
+#[test]
+fn dato_acepta_literales_con_cast_y_capturas() {
+    let m = osir_core::parser::parse_module("module t v1 fn f() -> () { return () }").unwrap();
+    let types = HashMap::new();
+    let records = RefCell::new(BTreeSet::new());
+    let mut k = KernelBuilder::new(&m, "f", &types, &records);
+    k.captures.push(("n".into(), "cap0".into(), TypeExpr::u64_wrap()));
+    let bufs = vec![MetalBuffer::Count, MetalBuffer::Capture("n".into())];
+    assert_eq!(dato(&k, &bufs, "static_cast<ulong>(1024ul)").as_deref(), Some("1024"));
+    assert_eq!(dato(&k, &bufs, "((ulong)(256ul))").as_deref(), Some("256"));
+    assert_eq!(dato(&k, &bufs, "64ul").as_deref(), Some("64"));
+    assert_eq!(dato(&k, &bufs, "static_cast<uint>(32u)").as_deref(), Some("32"));
+    assert_eq!(dato(&k, &bufs, "cap0").as_deref(), Some("@1"));
+}
+
+#[test]
+fn contract_tensor_con_mma_baja_a_matrices_metal() {
+    let src = "module t v1
+schedule s { mma(auto) }
+tensor p = contract_tensor(specialize(512, 1024), frozen prepare(tile=16))
+optimize p using s
+";
+    let m = osir_core::parser::parse_module(src).unwrap();
+    let f = m.find_function("p").unwrap();
+    let NodeKind::ParFor { out_slice, idx_var, body, .. } = &m.node(m.region(f.body).nodes[0]).kind else {
+        panic!("expected par_for");
+    };
+    let types: HashMap<String, TypeExpr> = f.params.iter().cloned().collect();
+    for forma in matrices::FORMAS {
+        let k = ranged_loop(&m, f, LoopKind::For, None, out_slice, idx_var, *body, &types, Hilos::Tesela(forma))
+            .expect("contract_tensor con mma(auto) debe bajar a todas las formas Metal");
+        assert!(k.src.contains(" 1024:"), "osir-grupo debe llevar el ancho literal 1024:\n{}", &k.src[..k.src.len().min(600)]);
+    }
+    let mat = ranged_loop(&m, f, LoopKind::For, None, out_slice, idx_var, *body, &types, Hilos::Tesela(matrices::FORMAS[5])).unwrap();
+    assert!(mat.src.contains("simdgroup_float8x8"));
+}
+
+#[test]
+fn filas_sin_bucles_acepta_ancho_literal_64_y_256() {
+    let mk = |c: u64| format!(
+        "module t v1
+fn dw<R0,R1,R2,RY>(x: slice<R0,shr,f32<ieee754>>, w: slice<R1,shr,f32<ieee754>>, b: slice<R2,shr,f32<ieee754>>, y: slice<RY,mut,f32<ieee754>>, fila: u64<wrap>, sy: st<RY>) -> (sy1: st<RY>) where disjoint(R0,RY), disjoint(R1,RY), disjoint(R2,RY) {{
+    %s = par_for<RY>(out = (y,sy)) |%e| {{
+        %i = u64.div<wrap>(%e,{c}:u64<wrap>)
+        %f = u64.mul<wrap>(%i,{c}:u64<wrap>)
+        %j = u64.sub<wrap>(%e,%f)
+        %p0 = u64.mul<wrap>(%i,{c}:u64<wrap>)
+        %p1 = u64.add<wrap>(%p0,fila)
+        %p2 = u64.add<wrap>(%p1,fila)
+        %x0 = u64.add<wrap>(%p0,%j)
+        %x1 = u64.add<wrap>(%p1,%j)
+        %x2 = u64.add<wrap>(%p2,%j)
+        %w1 = u64.add<wrap>(%j,{c}:u64<wrap>)
+        %w2 = u64.add<wrap>(%j,{c2}:u64<wrap>)
+        %a0 = f32.fma<reassoc(ulp=4)>(x[%x0],w[%j],b[%j])
+        %a1 = f32.fma<reassoc(ulp=4)>(x[%x1],w[%w1],%a0)
+        %a2 = f32.fma<reassoc(ulp=4)>(x[%x2],w[%w2],%a1)
+        %r = cast<f32<ieee754>>(%a2)
+        yield %r
+    }}
+    return (%s)
+}}", c = c, c2 = c * 2
+    );
+    for (c, hilos) in [(64, 64), (128, 128), (256, 256)] {
+        let m = osir_core::parser::parse_module(&mk(c)).unwrap();
+        let f = m.find_function("dw").unwrap();
+        let NodeKind::ParFor { out_slice, idx_var, body, .. } = &m.node(m.region(f.body).nodes[0]).kind else {
+            panic!("expected par_for");
+        };
+        let types: HashMap<String, TypeExpr> = f.params.iter().cloned().collect();
+        let k = ranged_loop(&m, f, LoopKind::For, None, out_slice, idx_var, *body, &types, Hilos::Carriles).unwrap();
+        assert!(k.src.contains("por teselas de filas"), "C={c} debe bajar a filas_sin_bucles");
+        assert!(k.src.contains(&format!("osir-grupo {hilos} {hilos} 16 {c}:")), "osir-grupo esperado para C={c}");
     }
 }

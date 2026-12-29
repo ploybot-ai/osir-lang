@@ -75,14 +75,16 @@ impl Parser {
         Ok([rows, depth, cols / 16])
     }
 
-    /// `auto`, o `DESDE, PESOS, ENTRADA, BLOQUE_P, BLOQUE_E [, bits(B)] [, split] [, ahead(V)] [, copy(l2|l1)] [, once]`, una vez por cada tramo de filas de entrada.
+    /// `auto`, `blocks`, o `DESDE, PESOS, ENTRADA, BLOQUE_P, BLOQUE_E [, bits(B)] [, split] [, ahead(V)] [, copy(l2|l1)] [, once]`, una vez por cada tramo de filas de entrada.
     fn mma(&mut self, policy: &mut Schedule) -> Result<(), ParseError> {
-        if self.is_kw("auto") {
-            self.bump();
-            if policy.mma.replace(MmaPolicy::Auto).is_some() {
-                return Err(self.err("mma(auto) excludes explicit shapes"));
+        for (palabra, politica) in [("auto", MmaPolicy::Auto), ("blocks", MmaPolicy::Blocks)] {
+            if self.is_kw(palabra) {
+                self.bump();
+                if policy.mma.replace(politica).is_some() {
+                    return Err(self.err(format!("mma({palabra}) excludes explicit shapes and other policies")));
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         let mut v = [0u32; 5];
         for (i, x) in v.iter_mut().enumerate() {
@@ -123,7 +125,7 @@ impl Parser {
             return Err(self.err("mma needs 16..=256 weight rows (by 16), 8..=128 input rows (by 8), up to 32 warps per block and 4, 8 or 16 bits"));
         }
         let shapes = match policy.mma.get_or_insert_with(|| MmaPolicy::Shapes(Vec::new())) {
-            MmaPolicy::Auto => return Err(self.err("mma(auto) excludes explicit shapes")),
+            MmaPolicy::Auto | MmaPolicy::Blocks => return Err(self.err("mma(auto) and mma(blocks) exclude explicit shapes")),
             MmaPolicy::Shapes(s) => s,
         };
         if !shape.follows(shapes.last()) || shapes.len() == 8 {

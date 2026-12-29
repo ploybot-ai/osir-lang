@@ -1,0 +1,58 @@
+// ----- La entrada -----
+
+// Qué formato es, por sus primeros bytes: 0 si no se conoce.
+fn im_tipo(x: [u8]) -> u64 {
+  a = im_be4(x, 0)
+  b = a >> 16
+  c = im_u8(x, 1)
+  return a == 0x89504e47 ? 1 : b == 0xffd8 ? 2 : a == 0x52494646 ? 3 : a == 12 || a == 0xff4fff51 ? 4 : a == 0x49492a00 || a == 0x4d4d002a ? 5 : b == 0x424d ? 6 : b >> 8 == 0x50 && c > 48 && c < 56 ? 7 : 0
+}
+
+// Alto y ancho según la cabecera, o ceros.
+fn im_mide(x: [u8]) -> u64, u64 {
+  t = im_tipo(x)
+  h = 0
+  w = 0
+  if t == 1 { h, w = im_png_mide(x) } else if t == 2 { h, w = im_jpg_mide(x) } else if t == 3 { h, w = im_webp_mide(x) } else if t == 4 { h, w = im_j2_mide(x) } else if t == 5 { h, w = im_tf_mide(x) } else if t == 6 { h, w = im_bmp_mide(x) } else if t == 7 { h, w = im_pnm_mide(x) }
+  bien = h > 0 && w > 0 && h < 1 << 31 && w < 1 << 31
+  return bien ? h : 0, bien ? w : 0
+}
+
+fn im_lee(x: [u8], h, w, y: mut [u8]) -> bool {
+  t = im_tipo(x)
+  ok = false
+  if t == 1 { ok = im_png(x, h, w, y) } else if t == 2 { ok = im_jpg(x, x[0..+0], 9, h, w, y) } else if t == 3 { ok = im_webp(x, h, w, y) } else if t == 4 { ok = im_j2(x, h, w, y) } else if t == 5 { ok = im_tf(x, h, w, y) } else if t == 6 { ok = im_bmp(x, h, w, y) } else if t == 7 { ok = im_pnm(x, h, w, y) }
+  return ok
+}
+
+// Abre la imagen que hay en `x` y la deja en `out`, de alto x ancho x 3 en RGB (modo 0) o BGR (1), o de alto x ancho x 1 en gris (2).
+//
+// Da su alto << 32 | su ancho. Si no se puede abrir da 0, y si mide otra cosa, lo que mide; en los dos casos `out` queda a cero.
+fn im_abre(x: [u8], modo, alto, ancho, out: mut [u8]) -> u64 {
+  h, w = im_mide(x)
+  n = alto * ancho
+  cabe = h == alto && w == ancho && n > 0
+  ok = false
+  if cabe {
+    if modo == 2 {
+      t = new [u8; n * 3]
+      ok = im_lee(x, h, w, t)
+      if ok {
+        o = out[0..+n]
+        for i in 0..n { o[i] = u8(u32(t[i * 3]) * 19595 + u32(t[i * 3 + 1]) * 38470 + u32(t[i * 3 + 2]) * 7471 + 32768 >> 16) }
+      }
+    } else {
+      o = out[0..+n * 3]
+      ok = im_lee(x, h, w, o)
+      if ok && modo == 1 {
+        for i in 0..n {
+          a = o[i * 3]
+          o[i * 3] = o[i * 3 + 2]
+          o[i * 3 + 2] = a
+        }
+      }
+    }
+  }
+  if !ok { im_llena(out, 0) }
+  return cabe && !ok ? 0 : h << 32 | w
+}

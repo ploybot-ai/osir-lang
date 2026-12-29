@@ -1,0 +1,873 @@
+// ----- WebP: VP8, con pérdida (RFC 6386) -----
+//
+// El descodificador aritmético: dónde se sigue leyendo, los bits que vienen (arriba del todo), el intervalo y cuántos hay cogidos.
+group V = vp, vv, vg, vn
+group VV = u64, u64, u64, u64
+
+fn im_vb(x: [u8], pr, @V) -> u64, @VV inline {
+  v = vv
+  q = vp
+  n = vn
+  if n < 16 {
+    v |= im_wb64(x, q) >> n
+    q = min(q + (63 - n >> 3), len(x) - 8)
+    n |= 56
+  }
+  s = 1 + ((vg - 1) * pr >> 8)
+  a = v >> 56 >= s
+  v = a ? v - (s << 56) : v
+  g = a ? vg - s : s
+  k = clz(g) - 56
+  return a ? 1 : 0, q, v << k, g << k, n - k
+}
+
+// Un número de `n` bits, el alto primero.
+fn im_vlit(x: [u8], n, @V) -> u64, @VV {
+  r = 0
+  for i in 0..n {
+    b, @V = im_vb(x, 128, @V)
+    r = r << 1 | b
+  }
+  return r, @V
+}
+
+// Un número con signo detrás.
+fn im_vsig(x: [u8], n, @V) -> i32, @VV {
+  r, @V = im_vlit(x, n, @V)
+  b, @V = im_vb(x, 128, @V)
+  return b == 1 ? -i32(r) : i32(r), @V
+}
+
+// Lo mismo, si un bit dice que está; si no, cero.
+fn im_vopc(x: [u8], n, @V) -> i32, @VV {
+  r: i32 = 0
+  b, @V = im_vb(x, 128, @V)
+  if b == 1 { r, @V = im_vsig(x, n, @V) }
+  return r, @V
+}
+
+// Los coeficientes de un bloque de 4x4 desde el `n0`, ya multiplicados por su paso. `ti` es dónde empiezan las probabilidades de su clase.
+// `k`: [0..17) la banda de cada posición, [17..33) su sitio y [33..56) las probabilidades de los valores grandes. Da en qué posición acaba.
+fn im_v8_coef(x: [u8], pc: [u8; 1056], k: [u8; 56], ti, ctx, n0, dc: i32, ac: i32, co: mut [i16], @V) -> u64, @VV {
+  n = n0
+  q = ti + u64(k[n0 & 15]) * 33 + ctx * 11
+  r = 16
+  sigue = true
+  mira = true
+  while sigue {
+    if mira {
+      b, @V = im_vb(x, u64(pc[q]), @V)
+      if b == 0 {
+        r = n
+        sigue = false
+      }
+    }
+    if sigue {
+      b, @V = im_vb(x, u64(pc[q + 1]), @V)
+      n += 1
+      if b == 0 {
+        mira = false
+        q = ti + u64(k[n & 31]) * 33
+      } else {
+        v = 1
+        b, @V = im_vb(x, u64(pc[q + 2]), @V)
+        if b == 1 {
+          b, @V = im_vb(x, u64(pc[q + 3]), @V)
+          if b == 0 {
+            b, @V = im_vb(x, u64(pc[q + 4]), @V)
+            v = 2
+            if b == 1 {
+              b, @V = im_vb(x, u64(pc[q + 5]), @V)
+              v = 3 + b
+            }
+          } else {
+            b, @V = im_vb(x, u64(pc[q + 6]), @V)
+            if b == 0 {
+              b, @V = im_vb(x, u64(pc[q + 7]), @V)
+              if b == 0 {
+                b, @V = im_vb(x, 159, @V)
+                v = 5 + b
+              } else {
+                b, @V = im_vb(x, 165, @V)
+                c, @V = im_vb(x, 145, @V)
+                v = 7 + 2 * b + c
+              }
+            } else {
+              b, @V = im_vb(x, u64(pc[q + 8]), @V)
+              c, @V = im_vb(x, u64(pc[q + 9 + b]), @V)
+              cat = 2 * b + c
+              a = cat == 0 ? 33 : cat == 1 ? 36 : cat == 2 ? 40 : 45
+              v = 0
+              for i in a..a + (cat == 3 ? 11 : cat + 3) {
+                b, @V = im_vb(x, u64(k[i]), @V)
+                v = v * 2 + b
+              }
+              v += 3 + (8 << cat)
+            }
+          }
+          q = ti + u64(k[n & 31]) * 33 + 22
+        } else { q = ti + u64(k[n & 31]) * 33 + 11 }
+        mira = true
+        b, @V = im_vb(x, 128, @V)
+        z = i32(v) * (n > 1 ? ac : dc)
+        co[u64(k[17 + (n - 1 & 15)])] = i16(b == 1 ? -z : z)
+      }
+      sigue = n < 16
+    }
+  }
+  return r, @V
+}
+
+fn im_v8_m1(a: i32) -> i32 inline { return (a * 20091 >> 16) + a }
+
+fn im_v8_m2(a: i32) -> i32 inline { return a * 35468 >> 16 }
+
+// Suma a los 4x4 píxeles desde `o` la transformada de sus coeficientes. `cuantos` son los que se han leído.
+fn im_v8_pon(y: mut [u8], o, s, co: [i16], cuantos: u8, t: mut [i32; 16]) inline {
+  if cuantos > 1 { im_v8_suma(y, o, s, co, t) } else if co[0] != 0 {
+    d = i32(co[0]) + 4 >> 3
+    for i in 0..4 {
+      f = y[o + i * s..+4]
+      for j in 0..4 { f[j] = im_c8(i32(f[j]) + d) }
+    }
+  }
+}
+
+fn im_v8_suma(y: mut [u8], o, s, co: [i16], t: mut [i32; 16]) {
+  m = co[0..+16]
+  for i in 0..4 {
+    a = i32(m[i]) + i32(m[i + 8])
+    b = i32(m[i]) - i32(m[i + 8])
+    c = im_v8_m2(i32(m[i + 4])) - im_v8_m1(i32(m[i + 12]))
+    d = im_v8_m1(i32(m[i + 4])) + im_v8_m2(i32(m[i + 12]))
+    t[i] = a + d
+    t[i + 4] = b + c
+    t[i + 8] = b - c
+    t[i + 12] = a - d
+  }
+  for i in 0..4 {
+    f = y[o + i * s..+4]
+    a = t[i * 4] + 4 + t[i * 4 + 2]
+    b = t[i * 4] + 4 - t[i * 4 + 2]
+    c = im_v8_m2(t[i * 4 + 1]) - im_v8_m1(t[i * 4 + 3])
+    d = im_v8_m1(t[i * 4 + 1]) + im_v8_m2(t[i * 4 + 3])
+    f[0] = im_c8(i32(f[0]) + (a + d >> 3))
+    f[1] = im_c8(i32(f[1]) + (b + c >> 3))
+    f[2] = im_c8(i32(f[2]) + (b - c >> 3))
+    f[3] = im_c8(i32(f[3]) + (a - d >> 3))
+  }
+}
+
+// La transformada de las continuas: deja cada una en el primer sitio de su bloque.
+fn im_v8_continuas(co: mut [i16; 400], t: mut [i32; 16]) {
+  for i in 0..4 {
+    a = i32(co[384 + i]) + i32(co[396 + i])
+    b = i32(co[388 + i]) + i32(co[392 + i])
+    c = i32(co[388 + i]) - i32(co[392 + i])
+    d = i32(co[384 + i]) - i32(co[396 + i])
+    t[i] = a + b
+    t[i + 8] = a - b
+    t[i + 4] = d + c
+    t[i + 12] = d - c
+  }
+  for i in 0..4 {
+    e = t[i * 4] + 3
+    a = e + t[i * 4 + 3]
+    b = t[i * 4 + 1] + t[i * 4 + 2]
+    c = t[i * 4 + 1] - t[i * 4 + 2]
+    d = e - t[i * 4 + 3]
+    co[i * 64] = i16(a + b >> 3)
+    co[i * 64 + 16] = i16(d + c >> 3)
+    co[i * 64 + 32] = i16(a - b >> 3)
+    co[i * 64 + 48] = i16(d - c >> 3)
+  }
+}
+
+// Predice un cuadro de n x n, con n = 16 u 8. Modos: 0 media, 1 plano, 2 vertical, 3 horizontal.
+fn im_v8_cuadro(y: mut [u8], o, s, n, m, arriba: bool, lado: bool) {
+  if m == 0 {
+    a = 0
+    b = 0
+    for i in 0..n {
+      a += u64(y[o - s + i])
+      b += u64(y[o + i * s - 1])
+    }
+    d = arriba && lado ? (a + b + n) / (2 * n) : arriba ? (a + n / 2) / n : lado ? (b + n / 2) / n : 128
+    for i in 0..n { im_llena(y[o + i * s..+n], u8(d)) }
+  } else if m == 1 {
+    c = i32(y[o - s - 1])
+    for i in 0..n {
+      l = i32(y[o + i * s - 1]) - c
+      for j in 0..n { y[o + i * s + j] = im_c8(i32(y[o - s + j]) + l) }
+    }
+  } else if m == 2 {
+    for i in 0..n {
+      for j in 0..n { y[o + i * s + j] = y[o - s + j] }
+    }
+  } else {
+    for i in 0..n { im_llena(y[o + i * s..+n], y[o + i * s - 1]) }
+  }
+}
+
+fn im_v8_tres(a: u8, b: u8, c: u8) -> u8 inline { return u8(u32(a) + 2 * u32(b) + u32(c) + 2 >> 2) }
+
+fn im_v8_dos(a: u8, b: u8) -> u8 inline { return u8(u32(a) + u32(b) + 1 >> 1) }
+
+// Predice un bloque de 4x4. `e` es su borde: de 0 a 3 la izquierda de abajo arriba, 4 la esquina y de 5 a 12 lo de encima.
+fn im_v8_cuatro(y: mut [u8], o, s, m, e: [u8; 13]) {
+  a = y[o..+4]
+  b = y[o + s..+4]
+  c = y[o + 2 * s..+4]
+  d = y[o + 3 * s..+4]
+  if m == 0 {
+    v = 4
+    for i in 0..4 { v += u64(e[i]) + u64(e[5 + i]) }
+    for i in 0..4 { im_llena(y[o + i * s..+4], u8(v >> 3)) }
+  } else if m == 1 {
+    for i in 0..4 {
+      l = i32(e[3 - i]) - i32(e[4])
+      for j in 0..4 { y[o + i * s + j] = im_c8(i32(e[5 + j]) + l) }
+    }
+  } else if m == 2 {
+    for i in 0..4 {
+      for j in 0..4 { y[o + i * s + j] = im_v8_tres(e[4 + j], e[5 + j], e[6 + j]) }
+    }
+  } else if m == 3 {
+    for i in 0..4 { im_llena(y[o + i * s..+4], im_v8_tres(e[4 - i], e[3 - i], e[i == 3 ? 0 : 2 - i])) }
+  } else if m == 4 {
+    for i in 0..4 {
+      for j in 0..4 { y[o + i * s + j] = im_v8_tres(e[3 + j - i], e[4 + j - i], e[5 + j - i]) }
+    }
+  } else if m == 6 {
+    for i in 0..4 {
+      for j in 0..4 { y[o + i * s + j] = im_v8_tres(e[5 + i + j], e[6 + i + j], e[min(7 + i + j, 12)]) }
+    }
+  } else if m == 5 {
+    for j in 0..4 {
+      a[j] = im_v8_dos(e[4 + j], e[5 + j])
+      b[j] = im_v8_tres(e[3 + j], e[4 + j], e[5 + j])
+    }
+    c[0] = im_v8_tres(e[2], e[3], e[4])
+    d[0] = im_v8_tres(e[1], e[2], e[3])
+    for j in 0..3 {
+      c[j + 1] = im_v8_dos(e[4 + j], e[5 + j])
+      d[j + 1] = im_v8_tres(e[3 + j], e[4 + j], e[5 + j])
+    }
+  } else if m == 7 {
+    for j in 0..4 {
+      a[j] = im_v8_dos(e[5 + j], e[6 + j])
+      b[j] = im_v8_tres(e[5 + j], e[6 + j], e[7 + j])
+    }
+    for j in 0..3 {
+      c[j] = im_v8_dos(e[6 + j], e[7 + j])
+      d[j] = im_v8_tres(e[6 + j], e[7 + j], e[8 + j])
+    }
+    c[3] = im_v8_tres(e[9], e[10], e[11])
+    d[3] = im_v8_tres(e[10], e[11], e[12])
+  } else if m == 8 {
+    for i in 0..4 {
+      f = y[o + i * s..+4]
+      f[0] = im_v8_dos(e[3 - i], e[4 - i])
+      f[1] = im_v8_tres(e[3 - i], e[4 - i], e[5 - i])
+    }
+    a[2] = im_v8_tres(e[4], e[5], e[6])
+    a[3] = im_v8_tres(e[5], e[6], e[7])
+    b[2] = im_v8_dos(e[3], e[4])
+    b[3] = im_v8_tres(e[3], e[4], e[5])
+    c[2] = im_v8_dos(e[2], e[3])
+    c[3] = im_v8_tres(e[2], e[3], e[4])
+    d[2] = im_v8_dos(e[1], e[2])
+    d[3] = im_v8_tres(e[1], e[2], e[3])
+  } else {
+    // Hacia arriba, por la izquierda.
+    g = im_v8_dos(e[2], e[1])
+    h = im_v8_tres(e[2], e[1], e[0])
+    i = im_v8_dos(e[1], e[0])
+    j = im_v8_tres(e[1], e[0], e[0])
+    a[0] = im_v8_dos(e[3], e[2])
+    a[1] = im_v8_tres(e[3], e[2], e[1])
+    a[2] = g
+    a[3] = h
+    b[0] = g
+    b[1] = h
+    b[2] = i
+    b[3] = j
+    c[0] = i
+    c[1] = j
+    c[2] = e[0]
+    c[3] = e[0]
+    im_llena(y[o + 3 * s..+4], e[0])
+  }
+}
+
+// ----- El filtro de los bordes -----
+
+fn im_v8_s1(a: i16) -> i16 inline { return min(max(a, -128), 127) }
+
+fn im_v8_s2(a: i16) -> i16 inline { return min(max(a, -16), 15) }
+
+fn im_v8_u8(a: i16) -> u8 inline { return u8(min(max(a, 0), 255)) }
+
+// Suaviza 16 puntos de un borde a la vez, sin saltos. `t` son ocho filas de 16: los cuatro píxeles de cada lado, de fuera adentro y de
+// dentro afuera. `clase`: 0 el filtro sencillo, 1 el de entre cuadros y 2 el de dentro.
+fn im_v8_borde(t: mut [u8; 128], lim: i32, ilim: i32, hev: i32, clase) {
+  p3 = t[0..+16]
+  p2 = t[16..+16]
+  p1 = t[32..+16]
+  p0 = t[48..+16]
+  q0 = t[64..+16]
+  q1 = t[80..+16]
+  q2 = t[96..+16]
+  q3 = t[112..+16]
+  tope = i16(2 * lim + 1)
+  den = i16(ilim)
+  alto = i16(hev)
+  if clase == 0 {
+    for i in 0..16 {
+      a = i16(p1[i])
+      b = i16(p0[i])
+      c = i16(q0[i])
+      d = i16(q1[i])
+      v = 3 * (c - b) + im_v8_s1(a - d)
+      si = 4 * abs(b - c) + abs(a - d) <= tope
+      p0[i] = im_v8_u8(b + (si ? im_v8_s2(v + 3 >> 3) : i16(0)))
+      q0[i] = im_v8_u8(c - (si ? im_v8_s2(v + 4 >> 3) : i16(0)))
+    }
+  } else if clase == 2 {
+    for i in 0..16 {
+      a = i16(p1[i])
+      b = i16(p0[i])
+      c = i16(q0[i])
+      d = i16(q1[i])
+      p = i16(p2[i])
+      q = i16(q2[i])
+      m = max(max(abs(i16(p3[i]) - p), abs(p - a)), max(abs(i16(q3[i]) - q), abs(q - d)))
+      f = max(abs(a - b), abs(d - c))
+      si = 4 * abs(b - c) + abs(a - d) <= tope && max(m, f) <= den
+      v = 3 * (c - b) + (f > alto ? im_v8_s1(a - d) : i16(0))
+      x = si ? im_v8_s2(v + 4 >> 3) : i16(0)
+      z = f > alto ? i16(0) : x + 1 >> 1
+      p1[i] = im_v8_u8(a + z)
+      p0[i] = im_v8_u8(b + (si ? im_v8_s2(v + 3 >> 3) : i16(0)))
+      q0[i] = im_v8_u8(c - x)
+      q1[i] = im_v8_u8(d - z)
+    }
+  } else {
+    for i in 0..16 {
+      a = i16(p1[i])
+      b = i16(p0[i])
+      c = i16(q0[i])
+      d = i16(q1[i])
+      p = i16(p2[i])
+      q = i16(q2[i])
+      m = max(max(abs(i16(p3[i]) - p), abs(p - a)), max(abs(i16(q3[i]) - q), abs(q - d)))
+      f = max(abs(a - b), abs(d - c))
+      si = 4 * abs(b - c) + abs(a - d) <= tope && max(m, f) <= den
+      v = 3 * (c - b) + im_v8_s1(a - d)
+      w = si && f <= alto ? im_v8_s1(v) : i16(0)
+      ab = si && f > alto
+      x = 27 * w + 63 >> 7
+      y = 18 * w + 63 >> 7
+      z = 9 * w + 63 >> 7
+      p2[i] = im_v8_u8(p + z)
+      p1[i] = im_v8_u8(a + y)
+      p0[i] = im_v8_u8(b + (ab ? im_v8_s2(v + 3 >> 3) : x))
+      q0[i] = im_v8_u8(c - (ab ? im_v8_s2(v + 4 >> 3) : x))
+      q1[i] = im_v8_u8(d - y)
+      q2[i] = im_v8_u8(q - z)
+    }
+  }
+}
+
+// Lleva a `t`, a partir de su columna `e`, ocho puntos de un borde: `tumbado` si va a lo ancho.
+fn im_v8_trae(y: [u8], o, s, e, tumbado: bool, t: mut [u8; 128]) inline {
+  for k in 0..8 {
+    if tumbado {
+      a = y[o + k * s - 4 * s..+8]
+      b = t[k * 16 + e..+8]
+      for i in 0..8 { b[i] = a[i] }
+    } else {
+      a = y[o + k * s - 4..+8]
+      b = t[e + k..+113]
+      for i in 0..8 { b[i * 16] = a[i] }
+    }
+  }
+}
+
+fn im_v8_deja(y: mut [u8], o, s, e, tumbado: bool, t: [u8; 128]) inline {
+  for k in 0..8 {
+    if tumbado {
+      a = y[o + k * s - 4 * s..+8]
+      b = t[k * 16 + e..+8]
+      for i in 0..8 { a[i] = b[i] }
+    } else {
+      a = y[o + k * s - 4..+8]
+      b = t[e + k..+113]
+      for i in 1..7 { a[i] = b[i * 16] }
+    }
+  }
+}
+
+// Un borde de la luma, o el mismo de los dos cromas.
+fn im_v8_luma(y: mut [u8], o, s, tumbado: bool, lim: i32, ilim: i32, hev: i32, clase, t: mut [u8; 128]) {
+  im_v8_trae(y, o, s, 0, tumbado, t)
+  im_v8_trae(y, tumbado ? o + 8 : o + 8 * s, s, 8, tumbado, t)
+  im_v8_borde(t, lim, ilim, hev, clase)
+  im_v8_deja(y, o, s, 0, tumbado, t)
+  im_v8_deja(y, tumbado ? o + 8 : o + 8 * s, s, 8, tumbado, t)
+}
+
+fn im_v8_croma(u: mut [u8], v: mut [u8], o, s, tumbado: bool, lim: i32, ilim: i32, hev: i32, clase, t: mut [u8; 128]) {
+  im_v8_trae(u, o, s, 0, tumbado, t)
+  im_v8_trae(v, o, s, 8, tumbado, t)
+  im_v8_borde(t, lim, ilim, hev, clase)
+  im_v8_deja(u, o, s, 0, tumbado, t)
+  im_v8_deja(v, o, s, 8, tumbado, t)
+}
+
+fn im_v8_c6(v: i32) -> u8 inline { return u8(min(max(v >> 6, 0), 255)) }
+
+// Una fila a RGB.
+fn im_v8_rgb(l: [u8], u: [u8], v: [u8], y: mut [u8], w) {
+  a = l[0..+w]
+  b = u[0..+w]
+  c = v[0..+w]
+  o = y[0..+w * 3]
+  for j in 0..w {
+    k = i32(a[j]) * 19077 >> 8
+    d = i32(b[j])
+    e = i32(c[j])
+    o[j * 3] = im_v8_c6(k + (e * 26149 >> 8) - 14234)
+    o[j * 3 + 1] = im_v8_c6(k - (d * 6419 >> 8) - (e * 13320 >> 8) + 8708)
+    o[j * 3 + 2] = im_v8_c6(k + (d * 33050 >> 8) - 17685)
+  }
+}
+
+// Una fila de croma a todo lo ancho. `c` es la fila más cercana y `d` la otra.
+fn im_v8_sube(c: [u8], d: [u8], w, y: mut [u8]) {
+  n = w + 1 >> 1
+  a = c[0..+n]
+  b = d[0..+n]
+  y[0] = u8(3 * u32(a[0]) + u32(b[0]) + 2 >> 2)
+  o = y[1..+2 * n]
+  for i in 0..n - 1 {
+    l = u32(a[i])
+    r = u32(a[i + 1])
+    m = u32(b[i])
+    s = u32(b[i + 1])
+    t = l + r + m + s + 8
+    o[i * 2] = u8((t + 2 * (r + m) >> 3) + l >> 1)
+    o[i * 2 + 1] = u8((t + 2 * (l + s) >> 3) + r >> 1)
+  }
+  if w & 1 == 0 { y[w - 1] = u8(3 * u32(a[n - 1]) + u32(b[n - 1]) + 2 >> 2) }
+}
+
+// `x`: el flujo de VP8, con 24 ceros detrás de sus `n` bytes.
+fn im_v8(x: [u8], n, w, h, out: mut [u8]) -> bool {
+  tb = new [u8; 3520]
+  im_wp_tablas(tb)
+  k = new [u8; 56]
+  kk = bytes [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0, 0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15, 173, 148, 140, 176, 155, 140, 135, 180, 157, 141, 134, 130, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+  im_copia(kk, k)
+  pc = new [u8; 1056]
+  im_copia(tb[0..+1056], pc)
+  cw = w + 15 >> 4
+  ch = h + 15 >> 4
+  sy = cw * 16 + 32
+  sc = cw * 8 + 16
+  ly = new [u8; sy * (ch * 16 + 1)]
+  lu = new [u8; sc * (ch * 8 + 1)]
+  lv = new [u8; sc * (ch * 8 + 1)]
+  tag = im_le2(x, 0) | im_u8(x, 2) << 16
+  largo = tag >> 5
+  ok = tag & 1 == 0 && im_be2(x, 3) == 0x9d01 && im_u8(x, 5) == 0x2a && n > 10 && largo <= n - min(n, 10) && im_le2(x, 6) & 0x3fff == w && im_le2(x, 8) & 0x3fff == h
+  vp = 10
+  vv = 0
+  vg = 255
+  vn = 0
+  a, @V = im_vlit(x, 2, @V)
+  // Segmentos: paso y fuerza de cada uno.
+  sq = new [i32; 4]
+  sf = new [i32; 4]
+  sp = new [u8; 4]
+  im_llena(sp, 255)
+  mapa = 0
+  absol = 0
+  seg, @V = im_vb(x, 128, @V)
+  if seg == 1 {
+    mapa, @V = im_vb(x, 128, @V)
+    a, @V = im_vb(x, 128, @V)
+    if a == 1 {
+      absol, @V = im_vb(x, 128, @V)
+      for i in 0..4 {
+        z, @V = im_vopc(x, 7, @V)
+        sq[i] = z
+      }
+      for i in 0..4 {
+        z, @V = im_vopc(x, 6, @V)
+        sf[i] = z
+      }
+    }
+    if mapa == 1 {
+      for i in 0..3 {
+        a, @V = im_vb(x, 128, @V)
+        if a == 1 {
+          a, @V = im_vlit(x, 8, @V)
+          sp[i] = u8(a)
+        }
+      }
+    }
+  }
+  senc, @V = im_vb(x, 128, @V)
+  nivel, @V = im_vlit(x, 6, @V)
+  filo, @V = im_vlit(x, 3, @V)
+  // Lo que cambia la fuerza en estas imágenes: el ajuste de las que no dependen de otras y el de los cuadros de 4x4.
+  aj0: i32 = 0
+  aj4: i32 = 0
+  ajusta, @V = im_vb(x, 128, @V)
+  if ajusta == 1 {
+    a, @V = im_vb(x, 128, @V)
+    if a == 1 {
+      for i in 0..8 {
+        a, @V = im_vb(x, 128, @V)
+        if a == 1 {
+          z, @V = im_vsig(x, 6, @V)
+          if i == 0 { aj0 = z } else if i == 4 { aj4 = z }
+        }
+      }
+    }
+  }
+  a, @V = im_vlit(x, 2, @V)
+  np = 1 << a
+  q0, @V = im_vlit(x, 7, @V)
+  dy1, @V = im_vopc(x, 4, @V)
+  dy2, @V = im_vopc(x, 4, @V)
+  da2, @V = im_vopc(x, 4, @V)
+  duc, @V = im_vopc(x, 4, @V)
+  dua, @V = im_vopc(x, 4, @V)
+  a, @V = im_vb(x, 128, @V)
+  // Por segmento: continua y alterna de la luma, de sus continuas y del croma.
+  dq = new [i32; 32]
+  for i in 0..4 {
+    q = i32(q0)
+    if seg == 1 { q = absol == 1 ? sq[i] : q + sq[i] }
+    dq[i * 8] = i32(tb[3012 + im_v8_q(q + dy1, 127)])
+    dq[i * 8 + 1] = im_v8_ac(tb, q)
+    dq[i * 8 + 2] = i32(tb[3012 + im_v8_q(q + dy2, 127)]) * 2
+    dq[i * 8 + 3] = max(im_v8_ac(tb, q + da2) * 155 / 100, 8)
+    dq[i * 8 + 4] = i32(tb[3012 + im_v8_q(q + duc, 117)])
+    dq[i * 8 + 5] = im_v8_ac(tb, q + dua)
+  }
+  for i in 0..1056 {
+    a, @V = im_vb(x, u64(tb[1056 + i]), @V)
+    if a == 1 {
+      a, @V = im_vlit(x, 8, @V)
+      pc[i] = u8(a)
+    }
+  }
+  salta, @V = im_vb(x, 128, @V)
+  psal = 0
+  if salta == 1 { psal, @V = im_vlit(x, 8, @V) }
+  // Las partes con los coeficientes: el estado de cada una.
+  es = new [u64; 40]
+  p = 10 + largo + 3 * (np - 1)
+  ok = ok && p <= n
+  for i in 0..np {
+    d = i + 1 < np ? im_le2(x, 10 + largo + 3 * i) | im_u8(x, 12 + largo + 3 * i) << 16 : n
+    p = min(p, n)
+    es[i * 4] = p
+    es[i * 4 + 1] = 0
+    es[i * 4 + 2] = 255
+    es[i * 4 + 3] = 0
+    p += d
+  }
+  // Bordes: 127 encima y 129 a la izquierda.
+  im_llena(ly[0..+sy], 127)
+  im_llena(lu[0..+sc], 127)
+  im_llena(lv[0..+sc], 127)
+  for i in 1..ch * 16 + 1 { ly[i * sy + 15] = 129 }
+  for i in 1..ch * 8 + 1 {
+    lu[i * sc + 7] = 129
+    lv[i * sc + 7] = 129
+  }
+  mt = new [u8; cw * 4]
+  ml = new [u8; 4]
+  nt = new [u8; cw * 9]
+  nl = new [u8; 9]
+  co = new [i16; 400]
+  t = new [i32; 16]
+  e = new [u8; 13]
+  mo = new [u8; 16]
+  cu = new [u8; 24]
+  fi = new [u8; cw * ch]
+  my = 0
+  while ok && my < ch {
+    b = (my & np - 1) * 4
+    pp = es[b]
+    pv = es[b + 1]
+    pg = es[b + 2]
+    pn = es[b + 3]
+    im_llena(ml, 0)
+    im_llena(nl, 0)
+    for mx in 0..cw {
+      sg = 0
+      if mapa == 1 {
+        a, @V = im_vb(x, u64(sp[0]), @V)
+        sg, @V = im_vb(x, u64(sp[1 + a]), @V)
+        sg += 2 * a
+      }
+      sal = 0
+      if salta == 1 { sal, @V = im_vb(x, psal, @V) }
+      // Los modos.
+      m16 = 0
+      a, @V = im_vb(x, 145, @V)
+      cuatro = a == 0
+      if cuatro {
+        for i in 0..16 {
+          c = i & 3
+          f = i >> 2
+          q = 2112 + u64(mt[mx * 4 + c]) * 90 + u64(ml[f]) * 9
+          m, @V = im_v8_modo(x, tb[q..+9], @V)
+          mo[i] = u8(m)
+          mt[mx * 4 + c] = u8(m)
+          ml[f] = u8(m)
+        }
+      } else {
+        a, @V = im_vb(x, 156, @V)
+        c, @V = im_vb(x, a == 1 ? 128 : 163, @V)
+        m16 = a == 1 ? (c == 1 ? 1 : 3) : c == 1 ? 2 : 0
+        im_llena(mt[mx * 4..+4], u8(m16))
+        im_llena(ml, u8(m16))
+      }
+      muv = 0
+      a, @V = im_vb(x, 142, @V)
+      if a == 1 {
+        muv = 2
+        a, @V = im_vb(x, 114, @V)
+        if a == 1 {
+          a, @V = im_vb(x, 183, @V)
+          muv = a == 1 ? 1 : 3
+        }
+      }
+      // Los coeficientes.
+      hay = false
+      nn = nt[mx * 9..+9]
+      if sal == 0 {
+        for i in 0..400 { co[i] = 0 }
+        d = sg * 8
+        clase = 792
+        pri = 0
+        if !cuatro {
+          r, pp, pv, pg, pn = im_v8_coef(x, pc, k, 264, u64(nn[8] + nl[8]), 0, dq[d + 2], dq[d + 3], co[384..+16], pp, pv, pg, pn)
+          nn[8] = r > 0 ? u8(1) : u8(0)
+          nl[8] = nn[8]
+          if r > 0 { im_v8_continuas(co, t) }
+          clase = 0
+          pri = 1
+        }
+        for i in 0..24 {
+          // Luma, y luego los dos cromas de 2x2.
+          uv = i >= 16
+          c = uv ? 4 + (i - 16 >> 2) * 2 + (i & 1) : i & 3
+          f = uv ? 4 + (i - 16 >> 2) * 2 + (i >> 1 & 1) : i >> 2
+          r, pp, pv, pg, pn = im_v8_coef(x, pc, k, uv ? 528 : clase, u64(nn[c] + nl[f]), uv ? 0 : pri, dq[d + (uv ? 4 : 0)], dq[d + (uv ? 5 : 1)], co[i * 16..+16], pp, pv, pg, pn)
+          nn[c] = r > (uv ? 0 : pri) ? u8(1) : u8(0)
+          nl[f] = nn[c]
+          cu[i] = u8(r)
+          hay = hay || r > 1 || co[i * 16] != 0
+        }
+      } else {
+        im_llena(nn[0..+8], 0)
+        im_llena(nl[0..+8], 0)
+        if !cuatro {
+          nn[8] = 0
+          nl[8] = 0
+        }
+      }
+      fi[my * cw + mx] = u8(sg | (cuatro ? 4 : 0) | (cuatro || hay ? 8 : 0))
+      // Los píxeles.
+      o = (my * 16 + 1) * sy + 16 + mx * 16
+      if cuatro {
+        // A la derecha de lo de encima, lo del cuadro siguiente; en el último, su último píxel repetido.
+        der = my > 0 && mx + 1 == cw
+        for i in 0..16 {
+          c = i & 3
+          f = i >> 2
+          q = o + f * 4 * sy + c * 4
+          for j in 0..4 { e[j] = ly[q + (3 - j) * sy - 1] }
+          for j in 0..5 { e[4 + j] = ly[q - sy - 1 + j] }
+          for j in 0..4 { e[9 + j] = c == 3 ? (der ? ly[o - sy + 15] : ly[o - sy + 16 + j]) : ly[q - sy + 4 + j] }
+          im_v8_cuatro(ly, q, sy, u64(mo[i]), e)
+          if hay { im_v8_pon(ly, q, sy, co[i * 16..+16], cu[i], t) }
+        }
+      } else {
+        im_v8_cuadro(ly, o, sy, 16, m16, my > 0, mx > 0)
+        if hay {
+          for i in 0..16 { im_v8_pon(ly, o + (i >> 2) * 4 * sy + (i & 3) * 4, sy, co[i * 16..+16], cu[i], t) }
+        }
+      }
+      o = (my * 8 + 1) * sc + 8 + mx * 8
+      im_v8_cuadro(lu, o, sc, 8, muv, my > 0, mx > 0)
+      im_v8_cuadro(lv, o, sc, 8, muv, my > 0, mx > 0)
+      if hay {
+        for i in 0..4 {
+          q = o + (i >> 1) * 4 * sc + (i & 1) * 4
+          im_v8_pon(lu, q, sc, co[256 + i * 16..+16], cu[16 + i], t)
+          im_v8_pon(lv, q, sc, co[320 + i * 16..+16], cu[20 + i], t)
+        }
+      }
+    }
+    es[b] = pp
+    es[b + 1] = pv
+    es[b + 2] = pg
+    es[b + 3] = pn
+    // Al pasarse del final faltan datos.
+    ok = pp * 8 - pn <= n * 8 + 8 && vp * 8 - vn <= n * 8 + 8
+    my += 1
+  }
+  if ok && nivel > 0 {
+    bt = new [u8; 128]
+    for i in 0..cw * ch {
+      my = i / cw
+      mx = i - my * cw
+      z = u64(fi[i])
+      l = i32(nivel)
+      if seg == 1 { l = absol == 1 ? sf[z & 3] : l + sf[z & 3] }
+      if ajusta == 1 { l += aj0 + (z & 4 != 0 ? aj4 : 0) }
+      l = min(max(l, 0), 63)
+      if l > 0 {
+        il = l
+        if filo > 0 { il = min(filo > 4 ? il >> 2 : il >> 1, 9 - i32(filo)) }
+        il = max(il, 1)
+        hev: i32 = l >= 40 ? i32(2) : l >= 15 ? i32(1) : i32(0)
+        l = 2 * l + il
+        o = (my * 16 + 1) * sy + 16 + mx * 16
+        q = (my * 8 + 1) * sc + 8 + mx * 8
+        // Primero los verticales, de izquierda a derecha, y luego los otros, de arriba abajo.
+        for g in 0..2 {
+          de = g == 0 ? 1 : sy
+          dc = g == 0 ? 1 : sc
+          fuera = senc == 1 ? 0 : 1
+          if g == 0 ? mx > 0 : my > 0 {
+            im_v8_luma(ly, o, sy, g == 1, l + 4, il, hev, fuera, bt)
+            if senc == 0 { im_v8_croma(lu, lv, q, sc, g == 1, l + 4, il, hev, 1, bt) }
+          }
+          if z & 8 != 0 {
+            for e in 1..4 { im_v8_luma(ly, o + e * 4 * de, sy, g == 1, l, il, hev, fuera * 2, bt) }
+            if senc == 0 { im_v8_croma(lu, lv, q + 4 * dc, sc, g == 1, l, il, hev, 2, bt) }
+          }
+        }
+      }
+    }
+  }
+  if ok {
+    fu = new [u8; w + 2]
+    fv = new [u8; w + 2]
+    alto = h + 1 >> 1
+    for i in 0..h {
+      r = i >> 1
+      s = i & 1 == 1 ? min(r + 1, alto - 1) : r - min(r, 1)
+      im_v8_sube(lu[(r + 1) * sc + 8..+cw * 8], lu[(s + 1) * sc + 8..+cw * 8], w, fu)
+      im_v8_sube(lv[(r + 1) * sc + 8..+cw * 8], lv[(s + 1) * sc + 8..+cw * 8], w, fv)
+      im_v8_rgb(ly[(i + 1) * sy + 16..+w], fu, fv, out[i * w * 3..+w * 3], w)
+    }
+  }
+  return ok
+}
+
+fn im_v8_q(q: i32, m: i32) -> u64 inline { return u64(min(max(q, 0), m)) }
+
+fn im_v8_ac(tb: [u8; 3520], q: i32) -> i32 {
+  a = 3140 + 2 * im_v8_q(q, 127)
+  return i32(tb[a]) | i32(tb[a + 1]) << 8
+}
+
+// El modo de un bloque de 4x4, con sus nueve probabilidades.
+fn im_v8_modo(x: [u8], pr: [u8], @V) -> u64, @VV {
+  m = 0
+  b, @V = im_vb(x, u64(pr[0]), @V)
+  if b == 1 {
+    m = 1
+    b, @V = im_vb(x, u64(pr[1]), @V)
+    if b == 1 {
+      m = 2
+      b, @V = im_vb(x, u64(pr[2]), @V)
+      if b == 1 {
+        b, @V = im_vb(x, u64(pr[3]), @V)
+        if b == 0 {
+          m = 3
+          b, @V = im_vb(x, u64(pr[4]), @V)
+          if b == 1 {
+            b, @V = im_vb(x, u64(pr[5]), @V)
+            m = 4 + b
+          }
+        } else {
+          m = 6
+          b, @V = im_vb(x, u64(pr[6]), @V)
+          if b == 1 {
+            m = 7
+            b, @V = im_vb(x, u64(pr[7]), @V)
+            if b == 1 {
+              b, @V = im_vb(x, u64(pr[8]), @V)
+              m = 8 + b
+            }
+          }
+        }
+      }
+    }
+  }
+  return m, @V
+}
+
+// ----- El envoltorio RIFF -----
+
+// Dónde está el trozo con la imagen, o con el primer cuadro de una animación, y cuánto mide; al final si no hay.
+fn im_webp_busca(x: [u8]) -> u64, u64 {
+  p = 12
+  sigue = im_be4(x, 0) == 0x52494646 && im_be4(x, 8) == 0x57454250
+  hay = false
+  while sigue {
+    q = im_be4(x, p)
+    n = im_le4(x, p + 4)
+    hay = q == 0x56503820 || q == 0x5650384c
+    // ANMF: el primer cuadro lleva dentro sus propios trozos.
+    if !hay { p += q == 0x414e4d46 ? 24 : 8 + n + (n & 1) }
+    sigue = !hay && p + 8 < len(x)
+  }
+  return hay ? p : len(x), hay ? im_le4(x, p + 4) : 0
+}
+
+fn im_webp_mide(x: [u8]) -> u64, u64 {
+  p, n = im_webp_busca(x)
+  a = im_le4(x, p + 9)
+  l = im_u8(x, p + 3) == 0x4c
+  w = l ? (a & 0x3fff) + 1 : im_le2(x, p + 14) & 0x3fff
+  h = l ? (a >> 14 & 0x3fff) + 1 : im_le2(x, p + 16) & 0x3fff
+  // Un cuadro que no ocupa todo el lienzo no se admite.
+  bien = im_be4(x, 12) != 0x56503858 || im_le2(x, 24) + 1 == w && im_le2(x, 27) + 1 == h
+  return bien && p < len(x) ? h : 0, w
+}
+
+fn im_webp(x: [u8], h, w, y: mut [u8]) -> bool {
+  p, n = im_webp_busca(x)
+  n = min(n, len(x) - min(p + 8, len(x)))
+  z = new [u8; n + 24]
+  im_copia(x[p + 8..+n], z[0..+n])
+  l = im_u8(x, p + 3) == 0x4c
+  ok = false
+  if l {
+    a = new [u32; w * h]
+    ok = im_u8(z, 0) == 0x2f && im_u8(z, 4) >> 5 == 0
+    if ok { ok = im_vl(z, n, w, h, a) }
+    if ok {
+      o = y[0..+w * h * 3]
+      for i in 0..w * h {
+        v = a[i]
+        o[i * 3] = u8(v >> 16)
+        o[i * 3 + 1] = u8(v >> 8)
+        o[i * 3 + 2] = u8(v)
+      }
+    }
+  } else { ok = im_v8(z, n, w, h, y) }
+  return ok
+}

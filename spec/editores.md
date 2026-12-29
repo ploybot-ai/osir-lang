@@ -72,7 +72,7 @@ Van en `initializationOptions` o en `workspace/didChangeConfiguration`, sueltos 
 
 | Ajuste | Valor | Por defecto |
 |---|---|---|
-| `target` | `cpu`, `metal`, `cuda`, `wgsl`, `spirv` o `auto` | `cpu` |
+| `target` | `cpu`, `metal`, `cuda`, `wgsl`, `spirv`, `hip` o `auto` | `cpu` |
 | `threads` | Los hilos para los que se dan los consejos | Los de `osir.json`, o 1 |
 | `recipes` | Rutas de `.osirlib` que se cargan siempre | Ninguna |
 | `advice` | `false` quita los consejos y las marcas `⚡` | `true` |

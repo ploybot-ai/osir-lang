@@ -1,7 +1,7 @@
 {
   "osir_package": 1,
   "name": "osir-llm",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Ejecutor de modelos de lenguaje de OSIR: núcleos de lib/llm y osir-llm, que baja y prepara Qwen3.5, Qwen4 y Glimmer bajo demanda (osirc install ploybot-ai/osir-lang/engine)",
   "libraries": [
     {"name": "llm_gemv", "sources": ["../lib/llm/gemv.osir", "../lib/llm/gguf.osir"], "threads": "auto", "java_package": "org.osir.llm"},

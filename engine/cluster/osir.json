@@ -1,7 +1,7 @@
 {
   "osir_package": 1,
   "name": "osir-llm-cluster",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "osir-llm con Glimmer repartido entre varios equipos de una red propia, según lo rápido que va cada uno, su memoria y la latencia (osirc install ploybot-ai/osir-lang/engine/cluster)",
   "programs": [
     {

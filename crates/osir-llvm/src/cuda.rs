@@ -191,6 +191,7 @@ struct half {
     OSIR_FN half(double d) : bits(osir_d2h(d)) {}
     OSIR_FN half(int i) : bits(osir_f2h((float)i)) {}
     OSIR_FN explicit operator float() const { return osir_h2f(bits); }
+    OSIR_FN explicit operator double() const { return osir_h2f(bits); }
 };
 OSIR_FN half osir_hbits(ushort b) { half h; h.bits = b; return h; }
 OSIR_FN float osir_hf(half h) { return osir_h2f(h.bits); }

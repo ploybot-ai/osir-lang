@@ -12,6 +12,7 @@
 
 mod arch;
 mod dependencies;
+mod gpu;
 mod cpu;
 mod graph_shapes;
 mod half;
@@ -27,6 +28,8 @@ mod wgsl;
 
 const MEMCPY: &str = "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)";
 
+#[doc(hidden)]
+pub use gpu::pasos::teselas::desde as gpu_tiles_from;
 pub use half::half_flags;
 pub use generic::{WASM_DOT_I7, CpuLoop, CpuReason, LowerError, cpu_loops, Strategy, TableKind, TableSite, VariantSite};
 pub use metal::MmaCase;
@@ -35,7 +38,7 @@ pub use metal::{
     TRAP_DIV_BY_ZERO, TRAP_INDEX_OUT_OF_BOUNDS, TRAP_INT_OVERFLOW, TRAP_INVALID_CAST, TRAP_SHIFT_OVERFLOW,
 };
 pub use spirv::{
-    SPIRV_MAGIC, SPIRV_VERSION_1_3, SpirvModule, disassemble_spirv, emit_spirv_gpu_module,
+    SPIRV_MAGIC, SPIRV_VERSION_1_3, SpirvModule, disassemble_spirv, emit_spirv_gpu_basico, emit_spirv_gpu_module,
     emit_spirv_gpu_text, spirv_limits, validate_spirv,
 };
 pub use wgsl::{
@@ -107,7 +110,13 @@ pub fn gpu_limits_for(module: &Module, plan: &ModulePlan, backend: GpuBackend) -
         GpuBackend::CudaPtx => gpu_limits(module, plan, true),
         GpuBackend::Wgsl => wgsl::wgsl_limits(module, plan),
         GpuBackend::SpirV => spirv::spirv_limits(module, plan),
+        GpuBackend::Hip => gpu::hip::limites(module, plan),
     }
+}
+
+/// Los kernels para una AMD, en C con los nombres de HIP, y la lista con el papel de cada buffer.
+pub fn emit_hip_gpu_kernels(module: &Module, plan: &ModulePlan) -> Result<(String, Vec<MetalKernel>), LowerError> {
+    gpu::hip::emite(module, plan)
 }
 
 /// Como [`emit_metal_gpu`], y además la lista de kernels con el papel de cada
@@ -158,6 +167,18 @@ pub fn mma_text(module: &Module) -> String {
             }
             Ok(()) => out.extend(formas.iter().map(|f| format!("#   {f}\n"))),
         }
+    }
+    out
+}
+
+/// Cómo van en la GPU de Apple los bucles de cada función con `mma(…)`, para `osirc plan`: con qué tesela, o por qué ninguna.
+/// `sitio` dice dónde está una operación de una función, si se sabe.
+pub fn mma_metal_text(module: &Module, sitio: impl Fn(&str, osir_core::Span) -> Option<String>) -> String {
+    let mut out = String::new();
+    for func in &module.functions {
+        let Some(politica) = module.schedules.get(&func.name).and_then(|s| s.mma.as_ref()) else { continue };
+        let _ = writeln!(out, "# {}: teselas de matrices (GPU de Apple, con --target=auto)", func.name);
+        out += &metal::porque::texto(politica, &metal::porque::bucles(module, func), |at| sitio(&func.name, at));
     }
     out
 }

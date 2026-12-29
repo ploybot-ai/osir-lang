@@ -1,0 +1,183 @@
+module osir.imagen.comun v1
+
+; Generado por scripts/genera_imagen.py a partir de fuente/comun.osc: los cambios van allí.
+
+; El byte p de x, o 0 si no hay tantos.
+fn im_u8<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  hint.inline()
+  %_t1 = slice.len(x)
+  %_t2 = u64.lt(p, %_t1)
+  %_t4 = gamma(%_t2, then = {
+    %_t3 = cast<u64<wrap>>(x[p])
+    yield %_t3
+  }, else = {
+    yield 0:u64<wrap>
+  })
+  return (%_t4)
+}
+
+fn im_le2<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  %_t1 = call im_u8<A>(x, p)
+  %_t2 = u64.add<wrap>(p, 1:u64<wrap>)
+  %_t3 = call im_u8<A>(x, %_t2)
+  %_t4 = u64.shl<wrap>(%_t3, 8:u64<wrap>)
+  %_t5 = u64.or(%_t1, %_t4)
+  return (%_t5)
+}
+
+fn im_le4<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  %_t1 = call im_le2<A>(x, p)
+  %_t2 = u64.add<wrap>(p, 2:u64<wrap>)
+  %_t3 = call im_le2<A>(x, %_t2)
+  %_t4 = u64.shl<wrap>(%_t3, 16:u64<wrap>)
+  %_t5 = u64.or(%_t1, %_t4)
+  return (%_t5)
+}
+
+fn im_be2<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  %_t1 = call im_u8<A>(x, p)
+  %_t2 = u64.shl<wrap>(%_t1, 8:u64<wrap>)
+  %_t3 = u64.add<wrap>(p, 1:u64<wrap>)
+  %_t4 = call im_u8<A>(x, %_t3)
+  %_t5 = u64.or(%_t2, %_t4)
+  return (%_t5)
+}
+
+fn im_be4<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  %_t1 = call im_be2<A>(x, p)
+  %_t2 = u64.shl<wrap>(%_t1, 16:u64<wrap>)
+  %_t3 = u64.add<wrap>(p, 2:u64<wrap>)
+  %_t4 = call im_be2<A>(x, %_t3)
+  %_t5 = u64.or(%_t2, %_t4)
+  return (%_t5)
+}
+
+; Ocho bytes seguidos, que tienen que estar: el primero en los bits bajos.
+fn im_w64<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  hint.inline()
+  %_t1 = slice.sub(x, p, 8:u64<wrap>)
+  %_t2 = cast<u64<wrap>>(%_t1[0:u64<wrap>])
+  %_t3 = cast<u64<wrap>>(%_t1[1:u64<wrap>])
+  %_t4 = u64.shl<wrap>(%_t3, 8:u64<wrap>)
+  %_t5 = u64.or(%_t2, %_t4)
+  %_t6 = cast<u64<wrap>>(%_t1[2:u64<wrap>])
+  %_t7 = u64.shl<wrap>(%_t6, 16:u64<wrap>)
+  %_t8 = u64.or(%_t5, %_t7)
+  %_t9 = cast<u64<wrap>>(%_t1[3:u64<wrap>])
+  %_t10 = u64.shl<wrap>(%_t9, 24:u64<wrap>)
+  %_t11 = u64.or(%_t8, %_t10)
+  %_t12 = cast<u64<wrap>>(%_t1[4:u64<wrap>])
+  %_t13 = u64.shl<wrap>(%_t12, 32:u64<wrap>)
+  %_t14 = u64.or(%_t11, %_t13)
+  %_t15 = cast<u64<wrap>>(%_t1[5:u64<wrap>])
+  %_t16 = u64.shl<wrap>(%_t15, 40:u64<wrap>)
+  %_t17 = u64.or(%_t14, %_t16)
+  %_t18 = cast<u64<wrap>>(%_t1[6:u64<wrap>])
+  %_t19 = u64.shl<wrap>(%_t18, 48:u64<wrap>)
+  %_t20 = u64.or(%_t17, %_t19)
+  %_t21 = cast<u64<wrap>>(%_t1[7:u64<wrap>])
+  %_t22 = u64.shl<wrap>(%_t21, 56:u64<wrap>)
+  %_t23 = u64.or(%_t20, %_t22)
+  return (%_t23)
+}
+
+; Y con el primero en los altos.
+fn im_wb64<A>(x: slice<A, shr, u8<wrap>>, p: u64<wrap>) -> (r: u64<wrap>)
+{
+  hint.inline()
+  %_t1 = slice.sub(x, p, 8:u64<wrap>)
+  %_t2 = cast<u64<wrap>>(%_t1[0:u64<wrap>])
+  %_t3 = u64.shl<wrap>(%_t2, 56:u64<wrap>)
+  %_t4 = cast<u64<wrap>>(%_t1[1:u64<wrap>])
+  %_t5 = u64.shl<wrap>(%_t4, 48:u64<wrap>)
+  %_t6 = u64.or(%_t3, %_t5)
+  %_t7 = cast<u64<wrap>>(%_t1[2:u64<wrap>])
+  %_t8 = u64.shl<wrap>(%_t7, 40:u64<wrap>)
+  %_t9 = u64.or(%_t6, %_t8)
+  %_t10 = cast<u64<wrap>>(%_t1[3:u64<wrap>])
+  %_t11 = u64.shl<wrap>(%_t10, 32:u64<wrap>)
+  %_t12 = u64.or(%_t9, %_t11)
+  %_t13 = cast<u64<wrap>>(%_t1[4:u64<wrap>])
+  %_t14 = u64.shl<wrap>(%_t13, 24:u64<wrap>)
+  %_t15 = u64.or(%_t12, %_t14)
+  %_t16 = cast<u64<wrap>>(%_t1[5:u64<wrap>])
+  %_t17 = u64.shl<wrap>(%_t16, 16:u64<wrap>)
+  %_t18 = u64.or(%_t15, %_t17)
+  %_t19 = cast<u64<wrap>>(%_t1[6:u64<wrap>])
+  %_t20 = u64.shl<wrap>(%_t19, 8:u64<wrap>)
+  %_t21 = u64.or(%_t18, %_t20)
+  %_t22 = cast<u64<wrap>>(%_t1[7:u64<wrap>])
+  %_t23 = u64.or(%_t21, %_t22)
+  return (%_t23)
+}
+
+fn im_p64<A>(y: slice<A, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, s_y: st<A>) -> (s_y': st<A>)
+{
+  hint.inline()
+  %_t1 = slice.sub(y, p, 8:u64<wrap>)
+  %_t2 = cast<u8<wrap>>(v)
+  %s_y_1 = store<A>(%_t1, 0:u64<wrap>, %_t2, s_y)
+  %_t3 = u64.shr<wrap>(v, 8:u64<wrap>)
+  %_t4 = cast<u8<wrap>>(%_t3)
+  %s_y_2 = store<A>(%_t1, 1:u64<wrap>, %_t4, %s_y_1)
+  %_t5 = u64.shr<wrap>(v, 16:u64<wrap>)
+  %_t6 = cast<u8<wrap>>(%_t5)
+  %s_y_3 = store<A>(%_t1, 2:u64<wrap>, %_t6, %s_y_2)
+  %_t7 = u64.shr<wrap>(v, 24:u64<wrap>)
+  %_t8 = cast<u8<wrap>>(%_t7)
+  %s_y_4 = store<A>(%_t1, 3:u64<wrap>, %_t8, %s_y_3)
+  %_t9 = u64.shr<wrap>(v, 32:u64<wrap>)
+  %_t10 = cast<u8<wrap>>(%_t9)
+  %s_y_5 = store<A>(%_t1, 4:u64<wrap>, %_t10, %s_y_4)
+  %_t11 = u64.shr<wrap>(v, 40:u64<wrap>)
+  %_t12 = cast<u8<wrap>>(%_t11)
+  %s_y_6 = store<A>(%_t1, 5:u64<wrap>, %_t12, %s_y_5)
+  %_t13 = u64.shr<wrap>(v, 48:u64<wrap>)
+  %_t14 = cast<u8<wrap>>(%_t13)
+  %s_y_7 = store<A>(%_t1, 6:u64<wrap>, %_t14, %s_y_6)
+  %_t15 = u64.shr<wrap>(v, 56:u64<wrap>)
+  %_t16 = cast<u8<wrap>>(%_t15)
+  %s_y_8 = store<A>(%_t1, 7:u64<wrap>, %_t16, %s_y_7)
+  return (%s_y_8)
+}
+
+fn im_copia<A, B>(x: slice<A, shr, u8<wrap>>, y: slice<B, mut, u8<wrap>>, s_y: st<B>) -> (s_y': st<B>)
+where disjoint(A, B)
+{
+  %_t1 = slice.len(x)
+  %_t2 = slice.len(y)
+  %n = u64.min(%_t1, %_t2)
+  %_t4 = slice.sub(x, 0:u64<wrap>, %n)
+  %_t5 = slice.sub(y, 0:u64<wrap>, %n)
+  %s_y_1 = theta_while(max = %n, init = s_y) |%k, %s_y_2| {
+    %s_y_3 = store<B>(%_t5, %k, %_t4[%k], %s_y_2)
+    yield (continue = true, %s_y_3)
+  }
+  return (%s_y_1)
+}
+
+fn im_llena<A>(y: slice<A, mut, u8<wrap>>, v: u8<wrap>, s_y: st<A>) -> (s_y': st<A>)
+{
+  %_t1 = slice.len(y)
+  %s_y_1 = theta_while(max = %_t1, init = s_y) |%k, %s_y_2| {
+    %s_y_3 = store<A>(y, %k, v, %s_y_2)
+    yield (continue = true, %s_y_3)
+  }
+  return (%s_y_1)
+}
+
+; Entre 0 y 255.
+fn im_c8(v: i32<wrap>) -> (r: u8<wrap>)
+{
+  hint.inline()
+  %_t1 = i32.max(v, 0:i32<wrap>)
+  %_t2 = i32.min(%_t1, 255:i32<wrap>)
+  %_t3 = cast<u8<wrap>>(%_t2)
+  return (%_t3)
+}

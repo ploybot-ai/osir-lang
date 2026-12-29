@@ -1,0 +1,485 @@
+// ----- TIFF 6.0 -----
+//
+// Admite tiras y teselas, juntas o por planos, de 1 a 16 bits; sin comprimir, PackBits, LZW, Deflate, JPEG y fax (T.4 y T.6).
+
+// Un número de 1, 2 o 4 bytes, del derecho o del revés.
+fn im_tf_n(x: [u8], mm: bool, p, tam) -> u64 {
+  return tam == 1 ? im_u8(x, p) : tam == 2 ? (mm ? im_be2(x, p) : im_le2(x, p)) : mm ? im_be4(x, p) : im_le4(x, p)
+}
+
+// Dónde está el campo `t` del directorio que empieza en `d`, o 0 si no está.
+fn im_tf_campo(x: [u8], mm: bool, d, t) -> u64 {
+  n = im_tf_n(x, mm, d, 2)
+  r = 0
+  i = 0
+  while i < n && r == 0 && d + 2 + i * 12 < len(x) {
+    if im_tf_n(x, mm, d + 2 + i * 12, 2) == t { r = d + 2 + i * 12 }
+    i += 1
+  }
+  return r
+}
+
+// El valor `i` del campo que está en `e`, o `si_no`.
+fn im_tf_dato(x: [u8], mm: bool, e, i, si_no) -> u64 {
+  t = im_tf_n(x, mm, e + 2, 2)
+  n = im_tf_n(x, mm, e + 4, 4)
+  tam = t == 3 ? 2 : t == 4 ? 4 : 1
+  p = n * tam <= 4 ? e + 8 : im_tf_n(x, mm, e + 8, 4)
+  return e > 0 && i < n && (t == 1 || t == 3 || t == 4 || t == 7) ? im_tf_n(x, mm, p + i * tam, tam) : si_no
+}
+
+fn im_tf_valor(x: [u8], mm: bool, d, t, si_no) -> u64 { return im_tf_dato(x, mm, im_tf_campo(x, mm, d, t), 0, si_no) }
+
+fn im_tf_mide(x: [u8]) -> u64, u64 {
+  mm = im_u8(x, 0) == 77
+  d = im_tf_n(x, mm, 4, 4)
+  w = im_tf_valor(x, mm, d, 256, 0)
+  h = im_tf_valor(x, mm, d, 257, 0)
+  o = im_tf_valor(x, mm, d, 274, 1)
+  return o > 4 && o < 9 ? w : h, o > 4 && o < 9 ? h : w
+}
+
+// PackBits. Da cuántos bytes salen.
+fn im_tf_rachas(x: [u8], fin, y: mut [u8], tope) -> u64 {
+  p = 0
+  n = 0
+  while p < fin && n < tope {
+    c = u64(x[p])
+    if c < 128 {
+      m = min(c + 1, min(tope - n, fin - p - 1))
+      im_copia(x[p + 1..+m], y[n..+m])
+      n += m
+      p += c + 2
+    } else {
+      if c > 128 {
+        m = min(257 - c, tope - n)
+        im_llena(y[n..+m], u8(im_u8(x, p + 1)))
+        n += m
+      }
+      p += c > 128 ? 2 : 1
+    }
+  }
+  return n
+}
+
+// LZW, con el bit alto primero. De cada código se guarda dónde salió por primera vez y cuánto mide: su último byte es el que le siguió.
+fn im_tf_lzw(x: [u8], fin, y: mut [u8], tope) -> u64 {
+  ini = new [u32; 4096]
+  lar = new [u32; 4096]
+  q = 0
+  n = 258
+  anc = 9
+  op = 0
+  ap = 0
+  al = 0
+  sigue = true
+  while sigue && op < tope {
+    v = im_wb64(x, q >> 3) << (q & 7)
+    c = v >> 64 - anc
+    q += anc
+    if q > fin * 8 || c == 257 { sigue = false } else if c == 256 {
+      n = 258
+      anc = 9
+      al = 0
+    } else {
+      if al > 0 && n < 4096 {
+        ini[n] = u32(ap)
+        lar[n] = u32(al + 1)
+        n += 1
+        if n > (1 << anc) - 2 && anc < 12 { anc += 1 }
+      }
+      ap = op
+      if c < 256 {
+        y[op] = u8(c)
+        al = 1
+        op += 1
+      } else {
+        sigue = c < n && al > 0
+        if sigue {
+          al = u64(lar[c])
+          m = min(al, tope - op)
+          im_repite(y, op, op - u64(ini[c]), m)
+          op += m
+        }
+      }
+    }
+  }
+  return op
+}
+
+// ----- Fax -----
+
+// Por cada 13 bits, la racha << 4 y lo que ocupa su código, o 0 si no hay.
+fn im_fax_tabla(lon: [u8], cod: [u8], t: mut [u16; 8192]) {
+  for i in 0..104 {
+    l = u64(lon[i])
+    r = i < 64 ? i : (i - 63) * 64
+    a = u64(cod[i]) << 13 - l
+    im_llena16(t[a..+1 << 13 - l], u16(r << 4 | l))
+  }
+}
+
+// Una racha entera, con las de relleno que lleve delante. Con un código que no existe, `ok` es falso.
+fn im_fax_racha(x: [u8], t: [u16; 8192], q0) -> u64, u64, bool inline {
+  q = q0
+  r = 0
+  ok = true
+  sigue = true
+  while sigue {
+    e = u64(t[im_wb64(x, min(q >> 3, len(x) - 8)) << (q & 7) >> 51])
+    r += e >> 4
+    q += e & 15
+    ok = e > 0
+    sigue = ok && e >> 4 > 63 && r < 1 << 32
+  }
+  return r, q, ok
+}
+
+// `como`: 2 filas sueltas, 3 el grupo 3 (`dos`: también con filas que dependen de la anterior) y 4 el grupo 4. El negro sale a unos.
+fn im_fax(x: [u8], fin, como, dos: bool, w, h, y: mut [u8]) -> bool {
+  bl = bytes [8, 6, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 5, 5, 6, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 6, 9, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12]
+  bc = bytes [53, 7, 7, 8, 11, 12, 14, 15, 19, 20, 7, 8, 8, 3, 52, 53, 42, 43, 39, 12, 8, 23, 3, 4, 40, 43, 19, 36, 24, 2, 3, 26, 27, 18, 19, 20, 21, 22, 23, 40, 41, 42, 43, 44, 45, 4, 5, 10, 11, 82, 83, 84, 85, 36, 37, 88, 89, 90, 91, 74, 75, 50, 51, 52, 27, 18, 23, 55, 54, 55, 100, 101, 104, 103, 204, 205, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 152, 153, 154, 24, 155, 8, 12, 13, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31]
+  nl = bytes [10, 3, 2, 2, 3, 4, 4, 5, 6, 6, 7, 7, 7, 8, 8, 9, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 10, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12]
+  nc = bytes [55, 2, 3, 2, 3, 3, 2, 3, 5, 4, 4, 5, 7, 4, 7, 24, 23, 24, 8, 103, 104, 108, 55, 40, 23, 24, 202, 203, 204, 205, 104, 105, 106, 107, 210, 211, 212, 213, 214, 215, 108, 109, 218, 219, 84, 85, 86, 87, 100, 101, 82, 83, 36, 55, 56, 39, 40, 88, 89, 43, 44, 90, 102, 103, 15, 200, 201, 91, 51, 52, 53, 108, 109, 74, 75, 76, 77, 114, 115, 116, 117, 118, 119, 82, 83, 84, 85, 90, 91, 100, 101, 8, 12, 13, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31]
+  tb = new [u16; 8192]
+  tn = new [u16; 8192]
+  im_fax_tabla(bl, bc, tb)
+  im_fax_tabla(nl, nc, tn)
+  // Dónde cambia el color en la fila anterior y en esta.
+  ant = new [u32; w + 8]
+  act = new [u32; w + 8]
+  paso = w + 7 >> 3
+  im_llena(y[0..+paso * h], 0)
+  for i in 0..8 { ant[i] = u32(w) }
+  q = 0
+  ok = true
+  i = 0
+  fin_dat = fin * 8
+  while ok && i < h {
+    una = como != 4
+    if como == 3 {
+      // Ceros de relleno y la marca de fin de fila, si la hay.
+      k = q
+      while k < fin_dat && im_wb64(x, k >> 3) << (k & 7) >> 53 == 0 { k += min(clz(im_wb64(x, k >> 3) << (k & 7) | 1), 45) }
+      if k > q || im_wb64(x, q >> 3) << (q & 7) >> 52 == 1 {
+        q = k + clz(im_wb64(x, k >> 3) << (k & 7) | 1) + 1
+        if dos {
+          una = im_wb64(x, min(q >> 3, len(x) - 8)) << (q & 7) >> 63 == 1
+          q += 1
+        }
+      }
+    }
+    n = 0
+    a = 0
+    negro = false
+    if una {
+      while ok && a < w {
+        r = 0
+        if negro { r, q, ok = im_fax_racha(x, tn, q) } else { r, q, ok = im_fax_racha(x, tb, q) }
+        a = min(a + r, w)
+        if n < w + 4 { act[n] = u32(a) }
+        n += 1
+        negro = !negro
+        ok = ok && n < w + 4 && q <= fin_dat
+      }
+    } else {
+      b = 0
+      // Al empezar la fila cuenta también un cambio en su primer píxel.
+      pri = true
+      while ok && a < w {
+        while b > 0 && u64(ant[b - 1]) > a { b -= 1 }
+        while u64(ant[b]) < w && (!pri && u64(ant[b]) <= a) { b += 1 }
+        if (b & 1 == 1) != negro && u64(ant[b]) < w { b += 1 }
+        b1 = u64(ant[b])
+        v = im_wb64(x, min(q >> 3, len(x) - 8)) << (q & 7)
+        k = clz(v)
+        ok = q <= fin_dat
+        if k == 3 {
+          // Pasa de largo.
+          a = u64(ant[b1 < w ? b + 1 : b])
+          q += 4
+          pri = false
+        } else if k == 2 {
+          q += 3
+          for j in 0..2 {
+            r = 0
+            bien = true
+            if negro { r, q, bien = im_fax_racha(x, tn, q) } else { r, q, bien = im_fax_racha(x, tb, q) }
+            ok = ok && bien
+            a = min(a + r, w)
+            act[min(n, w + 4)] = u32(a)
+            n += 1
+            negro = !negro
+          }
+          pri = false
+          ok = ok && n < w + 4
+        } else {
+          // En vertical, a unos pocos píxeles de donde cambia la de arriba.
+          d = k == 0 ? 0 : k == 1 ? 1 : k - 2
+          der = v >> 62 - k & 1 == 1
+          ok = ok && k < 6 && k != 3 && (der || b1 >= a + d)
+          if ok {
+            a1 = der ? b1 + d : b1 - d
+            q += k == 0 ? 1 : k + 2
+            a = min(a1, w)
+            act[n] = u32(a)
+            n += 1
+            negro = !negro
+            pri = false
+            ok = n < w + 4
+          }
+        }
+      }
+    }
+    if ok {
+      for j in 0..4 { act[n + j] = u32(w) }
+      f = y[i * paso..+paso]
+      k = 0
+      while k < n {
+        p0 = u64(act[k])
+        p1 = u64(act[k + 1])
+        if p1 > p0 {
+          b0 = p0 >> 3
+          b1 = p1 - 1 >> 3
+          m0 = 255 >> (p0 & 7)
+          m1 = 0xff00 >> (p1 - 1 & 7) + 1 & 255
+          if b0 == b1 { f[b0] |= u8(m0 & m1) } else {
+            f[b0] |= u8(m0)
+            im_llena(f[b0 + 1..+b1 - b0 - 1], 255)
+            f[b1] |= u8(m1)
+          }
+        }
+        k += 2
+      }
+      for j in 0..n + 4 { ant[j] = act[j] }
+      if como == 2 { q = q + 7 >> 3 << 3 }
+      i += 1
+    }
+  }
+  return ok
+}
+
+// Deshace la resta de cada muestra con la del píxel anterior.
+fn im_tf_suma(r: mut [u8], n, bits, spp, mm: bool) {
+  if bits == 8 {
+    for i in spp..n { r[i] += r[i - spp] }
+  } else {
+    a = mm ? 1 : 0
+    s = spp * 2
+    i = s
+    while i + 1 < n {
+      v = u64(r[i + a]) + u64(r[i + a - s]) + (u64(r[i + 1 - a]) + u64(r[i + 1 - a - s]) << 8)
+      r[i + a] = u8(v)
+      r[i + 1 - a] = u8(v >> 8)
+      i += 2
+    }
+  }
+}
+
+// Pasa una fila de muestras a 8 bits: de cada píxel, `ns` de las `spp` que tiene, a partir de `y[c]` y cada `paso`. Las de una paleta van tal cual.
+fn im_tf_fila(r: [u8], bits, spp, ns, mm: bool, tal: bool, w, c, paso, y: mut [u8]) {
+  if bits == 8 && spp == ns && paso == ns { im_copia(r[0..+w * ns], y[0..+w * ns]) } else if bits >= 8 {
+    b = bits >> 3
+    a = bits == 8 || mm ? 0 : 1
+    for k in 0..ns {
+      for j in 0..w { y[j * paso + c + k] = r[(j * spp + k) * b + a] }
+    }
+  } else {
+    m = (1 << bits) - 1
+    f = tal ? 1 : 255 / m
+    for k in 0..ns {
+      for j in 0..w {
+        q = (j * spp + k) * bits
+        y[j * paso + c + k] = u8((u64(r[q >> 3]) >> 8 - bits - (q & 7) & m) * f)
+      }
+    }
+  }
+}
+
+// Lee todas las tiras o teselas a `m`, con `ns` muestras de 8 bits por píxel.
+fn im_tf_bloques(x: [u8], mm: bool, d, w, h, foto, bits, spp, ns, m: mut [u8]) -> bool {
+  como = im_tf_valor(x, mm, d, 259, 1)
+  sep = im_tf_valor(x, mm, d, 284, 1) == 2 && spp > 1
+  tw = im_tf_valor(x, mm, d, 322, 0)
+  teselas = tw > 0
+  tw = teselas ? tw : w
+  th = teselas ? im_tf_valor(x, mm, d, 323, 0) : min(max(im_tf_valor(x, mm, d, 278, h), 1), h)
+  e0 = im_tf_campo(x, mm, d, teselas ? 324 : 273)
+  e1 = im_tf_campo(x, mm, d, teselas ? 325 : 279)
+  resta = im_tf_valor(x, mm, d, 317, 1)
+  reves = im_tf_valor(x, mm, d, 266, 1) == 2
+  ej = im_tf_campo(x, mm, d, 347)
+  op3 = im_tf_valor(x, mm, d, 292, 0)
+  // El croma reducido sin JPEG va en grupos: las luces de unos píxeles y su color.
+  es = im_tf_campo(x, mm, d, 530)
+  sx = foto == 6 && como != 7 ? im_tf_dato(x, mm, es, 0, 2) : 1
+  sy = foto == 6 && como != 7 ? im_tf_dato(x, mm, es, 1, 2) : 1
+  grupo = sx * sy > 1
+  por = sep ? 1 : spp
+  ok = th > 0 && tw <= 65536 && th <= 65536 && tw * th <= 1 << 26 && e0 > 0 && (resta == 1 || resta == 2 && bits >= 8 && !grupo)
+  ok = ok && sx > 0 && sx < 5 && sy > 0 && sy < 5 && !(grupo && (sep || bits != 8 || spp != 3)) && !(como == 7 && bits != 8)
+  nt = 0
+  z = 0
+  paso = 0
+  nf = 0
+  if ok {
+    paso = grupo ? (tw + sx - 1) / sx * (sx * sy + 2) : (tw * por * bits + 7) / 8
+    nf = grupo ? (th + sy - 1) / sy : th
+  }
+  ax = ok ? (w + tw - 1) / tw : 0
+  ay = ok ? (h + th - 1) / th : 0
+  b = new [u8; como == 7 || !ok ? 0 : paso * nf + 32]
+  tj = im_tf_n(x, mm, ej + 4, 4)
+  pj = im_tf_n(x, mm, ej + 8, 4)
+  hay_tj = ej > 0 && tj > 4 && pj + tj <= len(x)
+  tj = hay_tj ? tj : 0
+  pj = hay_tj ? pj : 0
+  t = 0
+  total = ax * ay * (sep ? ns : 1)
+  while ok && t < total {
+    c = sep ? t / (ax * ay) : 0
+    u = t - c * ax * ay
+    by = u / ax * th
+    bx = u % ax * tw
+    p = im_tf_dato(x, mm, e0, t, 0)
+    n = im_tf_dato(x, mm, e1, t, len(x))
+    filas = min(th, h - by)
+    cols = min(tw, w - bx)
+    ok = p > 0 && p < len(x)
+    if ok {
+      n = min(n, len(x) - p)
+      if como == 7 {
+        jh, jw = im_jpg_mide(x[p..+n])
+        ok = jw >= cols && jh >= filas && jw <= tw + 64 && jh <= th + 64
+        if ok { ok = im_tf_jpg(x[p..+n], x[pj..+tj], foto == 6 ? 1 : foto == 2 ? 2 : foto == 5 ? 5 : 0, jh, jw, filas, cols, sep ? ns : 0, c, m, (by * w + bx) * ns, w * ns) }
+      } else {
+        g = new [u8; n + 24]
+        im_copia(x[p..+n], g[0..+n])
+        if reves {
+          for i in 0..n {
+            v = u32(g[i])
+            v = (v & 0x55) << 1 | v >> 1 & 0x55
+            v = (v & 0x33) << 2 | v >> 2 & 0x33
+            g[i] = u8(v << 4 | v >> 4)
+          }
+        }
+        hf = teselas ? th : filas
+        cab = paso * (grupo ? (hf + sy - 1) / sy : hf)
+        if como == 1 {
+          im_copia(g[0..+min(n, cab)], b[0..+min(n, cab)])
+          ok = n >= cab
+        } else if como == 5 { ok = im_tf_lzw(g, n, b, cab) == cab && !(g[0] == 0 && g[1] & 1 == 1) } else if como == 8 || como == 32946 { ok = im_zlib(g, n, b, cab) } else if como == 32773 { ok = im_tf_rachas(g, n, b, cab) == cab } else if como > 1 && como < 5 && bits == 1 && por == 1 {
+          ok = im_fax(g, n, como, op3 & 1 == 1, tw, hf, b)
+        } else { ok = false }
+        if ok && grupo {
+          for i in 0..filas {
+            for j in 0..cols {
+              q = i / sy * paso + j / sx * (sx * sy + 2)
+              o = ((by + i) * w + bx + j) * 3
+              m[o] = b[q + i % sy * sx + j % sx]
+              m[o + 1] = b[q + sx * sy]
+              m[o + 2] = b[q + sx * sy + 1]
+            }
+          }
+        } else if ok {
+          for i in 0..filas {
+            r = b[i * paso..+paso]
+            if resta == 2 { im_tf_suma(r, paso, bits, por, mm) }
+            im_tf_fila(r, bits, por, sep ? 1 : ns, mm, foto == 3, cols, c, ns, m[((by + i) * w + bx) * ns..+cols * ns])
+          }
+        }
+      }
+    }
+    t += 1
+  }
+  return ok
+}
+
+// Una tira o tesela en JPEG, ya con su color. Con `ns` trae solo el plano `c` de los `ns` que hay.
+fn im_tf_jpg(x: [u8], tablas: [u8], color, jh, jw, filas, cols, ns, c, m: mut [u8], o, paso) -> bool {
+  t = new [u8; jh * jw * 3]
+  ok = im_jpg(x, tablas, ns > 0 ? 0 : color, jh, jw, t)
+  if ok {
+    for i in 0..filas {
+      a = t[i * jw * 3..+cols * 3]
+      if ns > 0 {
+        b = m[o + i * paso..+cols * ns]
+        for j in 0..cols { b[j * ns + c] = a[j * 3] }
+      } else { im_copia(a, m[o + i * paso..+cols * 3]) }
+    }
+  }
+  return ok
+}
+
+fn im_tf(x: [u8], h, w, y: mut [u8]) -> bool {
+  mm = im_u8(x, 0) == 77
+  d = im_tf_n(x, mm, 4, 4)
+  gira = im_tf_valor(x, mm, d, 274, 1)
+  gira = gira > 0 && gira < 9 ? gira : 1
+  an = gira > 4 ? h : w
+  al = gira > 4 ? w : h
+  como = im_tf_valor(x, mm, d, 259, 1)
+  foto = im_tf_valor(x, mm, d, 262, como > 1 && como < 5 ? 0 : 1)
+  spp = im_tf_valor(x, mm, d, 277, 1)
+  eb = im_tf_campo(x, mm, d, 258)
+  bits = im_tf_dato(x, mm, eb, 0, 1)
+  ok = (bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) && im_tf_valor(x, mm, d, 339, 1) == 1
+  // Todas las muestras tienen que medir lo mismo.
+  for i in 0..min(spp, 8) { ok = ok && im_tf_dato(x, mm, eb, i, bits) == bits }
+  ns = foto < 2 || foto == 3 ? 1 : foto == 5 ? 4 : 3
+  ok = ok && (foto < 4 || foto == 5 && im_tf_valor(x, mm, d, 332, 1) == 1 || foto == 6) && spp >= ns && spp < 9 && !(foto == 3 && bits > 8) && !(foto == 6 && bits != 8)
+  juntos = im_tf_valor(x, mm, d, 284, 1) != 2 || spp == 1
+  if ok && (foto == 2 || como == 7 && juntos) { ok = (como != 7 || foto != 3) && im_tf_bloques(x, mm, d, an, al, foto, bits, spp, 3, y) } else if ok {
+    m = new [u8; an * al * ns]
+    ok = im_tf_bloques(x, mm, d, an, al, foto, bits, spp, ns, m)
+    if foto == 3 {
+      pal = new [u8; 768]
+      e = im_tf_campo(x, mm, d, 320)
+      for i in 0..3 << bits { pal[(i & (1 << bits) - 1) * 3 + (i >> bits)] = u8(im_tf_dato(x, mm, e, i, 0) >> 8) }
+      for i in 0..an * al {
+        v = u64(m[i]) * 3
+        y[i * 3] = pal[v]
+        y[i * 3 + 1] = pal[v + 1]
+        y[i * 3 + 2] = pal[v + 2]
+      }
+    } else if foto == 5 {
+      for i in 0..an * al {
+        n = 255 - u32(m[i * 4 + 3])
+        for k in 0..3 {
+          t = u32(m[i * 4 + k]) * n + 128
+          y[i * 3 + k] = u8(n - (t + (t >> 8) >> 8))
+        }
+      }
+    } else if foto == 6 {
+      l = new [u8; an * 3]
+      for i in 0..al {
+        for j in 0..an {
+          for k in 0..3 { l[k * an + j] = m[(i * an + j) * 3 + k] }
+        }
+        im_jpg_ycc(l[0..+an], l[an..+an], l[an * 2..+an], y[i * an * 3..+an * 3], an)
+      }
+    } else {
+      c = foto == 0 ? u8(255) : u8(0)
+      for i in 0..an * al {
+        v = m[i] ^ c
+        y[i * 3] = v
+        y[i * 3 + 1] = v
+        y[i * 3 + 2] = v
+      }
+    }
+  }
+  if ok && gira > 1 {
+    m = new [u8; h * w * 3]
+    im_copia(y, m)
+    for i in 0..h {
+      for j in 0..w {
+        a = gira > 4 ? j : i
+        b = gira > 4 ? i : j
+        a = gira == 3 || gira == 4 || gira == 6 || gira == 7 ? al - 1 - a : a
+        b = gira == 2 || gira == 3 || gira == 7 || gira == 8 ? an - 1 - b : b
+        for k in 0..3 { y[(i * w + j) * 3 + k] = m[(a * an + b) * 3 + k] }
+      }
+    }
+  }
+  return ok
+}

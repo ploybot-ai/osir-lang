@@ -107,7 +107,7 @@ schedule_option = gemm_tile
                 | "rewrite" , "(" , ident , { "," , ident } , ")"
                 | substitution
                 | "device_share" , "(" , uint , ")"
-                | "mma" , "(" , ( "auto" | mma_shape ) , ")"
+                | "mma" , "(" , ( "auto" | "blocks" | mma_shape ) , ")"
                 | "reuse" , "(" , "device" , "," , uint , ")"
                 | "reuse" , "(" , "dependencies" , "," , uint , ")"
                 | "reuse" , "(" , ( "common" | "scalars" | "inplace" | "prepared" | "invariant" | "tiles" | "device" | "compressed" , [ "," , uint , [ "," , "with_input" ] ] | ( "buffers" | "workspace" | "workspaces" ) , [ "," , uint ] | "last" , "," , uint | ( "partial" | "prefix" | "memo" | "incremental" ) , "," , uint , [ "," , uint ] ) , ")"

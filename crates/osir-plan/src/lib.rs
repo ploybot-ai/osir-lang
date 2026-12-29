@@ -65,6 +65,8 @@ pub enum GpuBackend {
     CudaPtx,
     Wgsl,
     SpirV,
+    /// HIP C, para las AMD.
+    Hip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -855,7 +857,7 @@ fn plan_function(module: &Module, f: &FnDecl, options: PlanOptions) -> FunctionP
     let (memory_space, gpu_threadgroup_size) = match resolved_target {
         TargetDevice::Cpu => (MemorySpace::Host, None),
         TargetDevice::Gpu(GpuBackend::Metal) => (MemorySpace::Unified, Some(256)),
-        TargetDevice::Gpu(GpuBackend::CudaPtx | GpuBackend::Wgsl | GpuBackend::SpirV)
+        TargetDevice::Gpu(GpuBackend::CudaPtx | GpuBackend::Wgsl | GpuBackend::SpirV | GpuBackend::Hip)
         | TargetDevice::Auto { .. } => (MemorySpace::DeviceGlobal, Some(256)),
     };
 

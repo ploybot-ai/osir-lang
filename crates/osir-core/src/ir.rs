@@ -192,6 +192,8 @@ pub struct Schedule {
 pub enum MmaPolicy {
     /// Las que elija el compilador por los registros que piden.
     Auto,
+    /// En una GPU de Apple, una cadena por salida y teselas de 32 × 32 en registros. En las demás, como `Auto`.
+    Blocks,
     /// Estas, por orden de `from`.
     Shapes(Vec<MmaShape>),
 }

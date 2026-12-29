@@ -80,19 +80,19 @@ pub(crate) const DESDE_CORTAS: [(u32, u32, usize); 12] = [
 
 /// El único `fold` de un cuerpo, que suma productos de un factor que solo cambia con `o` por otro que
 /// solo cambia con `t`.
-struct Producto {
-    fold: NodeId,
-    peso: Factor,
-    entrada: Factor,
+pub(super) struct Producto {
+    pub(super) fold: NodeId,
+    pub(super) peso: Factor,
+    pub(super) entrada: Factor,
 }
 
 /// Un factor y los nodos del cuerpo del `fold` que hacen falta para calcularlo.
-struct Factor {
-    valor: Expr,
-    nodos: Vec<NodeId>,
+pub(super) struct Factor {
+    pub(super) valor: Expr,
+    pub(super) nodos: Vec<NodeId>,
 }
 
-fn nombres(e: &Expr, out: &mut HashSet<String>) {
+pub(super) fn nombres(e: &Expr, out: &mut HashSet<String>) {
     match e {
         Expr::Var(v) => {
             out.insert(v.clone());
@@ -121,51 +121,78 @@ fn factor(m: &Module, nodos: &[NodeId], valor: &Expr) -> Option<Factor> {
     Some(Factor { valor: valor.clone(), nodos: suyos })
 }
 
-fn producto(m: &Module, f: &Forma, idx_var: &str) -> Option<Producto> {
-    let &[fold] = f.folds.as_slice() else { return None };
-    let NodeKind::Fold { op: ReduceOp::Add, acc_ty, start: Expr::Lit(Literal::UInt(0), _), idx_var: k, body, .. } = &m.node(fold).kind else {
-        return None;
-    };
-    // Cambiar el orden de la suma y juntar cada producto con ella pide permiso (`reassoc` o `approx`).
-    if !is_f32(acc_ty) || matches!(acc_ty, TypeExpr::Float { sem: FloatSem::Ieee754, .. }) || reduce_tree_ok(ReduceOp::Add, acc_ty).is_err() {
-        return None;
+/// Un `fold` que suma desde la vuelta 0, en `f32` y con permiso para cambiar el orden y juntar cada producto con la suma (`reassoc`
+/// o `approx`).
+pub(super) fn es_suma(kind: &NodeKind) -> Result<(), &'static str> {
+    let NodeKind::Fold { op: ReduceOp::Add, acc_ty, start: Expr::Lit(Literal::UInt(0), _), .. } = kind else { return Err(NO_ES_SUMA) };
+    if !is_f32(acc_ty) {
+        return Err(NO_ES_SUMA);
     }
+    if matches!(acc_ty, TypeExpr::Float { sem: FloatSem::Ieee754, .. }) || reduce_tree_ok(ReduceOp::Add, acc_ty).is_err() {
+        return Err(EXACTA);
+    }
+    Ok(())
+}
+
+/// Los dos factores del producto que da el cuerpo de un `fold`.
+pub(super) fn factores<'a>(m: &'a Module, reg: &'a Region) -> Result<(&'a Expr, &'a Expr), Motivo> {
+    let [y] = terminator_exprs(&reg.term)[..] else { return Err(Motivo::suelto(NO_ES_PRODUCTO)) };
+    let nid = reg.nodes.iter().copied().find(|n| matches!(y, Expr::Var(v) if m.node(*n).bindings[0] == *v)).ok_or(Motivo::suelto(NO_ES_PRODUCTO))?;
+    let no = |que| Err(Motivo { que, nodo: Some(nid) });
+    let NodeKind::PrimOp { name, sem: Some(OpSem::Float(sem)), args } = &m.node(nid).kind else { return no(NO_ES_PRODUCTO) };
+    match args.as_slice() {
+        [_, _] if name == "f32.mul" && *sem == FloatSem::Ieee754 => no(EXACTA),
+        [a, b] if name == "f32.mul" => Ok((a, b)),
+        _ => no(NO_ES_PRODUCTO),
+    }
+}
+
+fn producto(m: &Module, f: &Forma, idx_var: &str) -> Result<Producto, Motivo> {
+    let &[fold] = f.folds.as_slice() else { return Err(Motivo::suelto(VARIOS_FOLD)) };
+    let no = |que| Motivo { que, nodo: Some(fold) };
+    es_suma(&m.node(fold).kind).map_err(no)?;
+    let NodeKind::Fold { idx_var: k, body, .. } = &m.node(fold).kind else { return Err(no(NO_ES_SUMA)) };
     let mut dep = HashMap::from([(idx_var.to_string(), Dep::de(DE_T | DE_O)), (k.clone(), Dep::de(DE_K))]);
     dep.extend(f.t.iter().map(|(v, _)| (v.clone(), Dep::de(DE_T))));
     dep.extend(f.o.iter().map(|(v, _)| (v.clone(), Dep::de(DE_O))));
     let reg = m.region(*body);
     for nid in f.antes.iter().chain(&reg.nodes) {
         let node = m.node(*nid);
-        let [b] = node.bindings.as_slice() else { return None };
+        let no = Motivo { que: NO_CABE, nodo: Some(*nid) };
+        let [b] = node.bindings.as_slice() else { return Err(no) };
         if !dep.contains_key(b) {
-            let d = operandos(&node.kind)?.into_iter().fold(Dep::default(), |d, e| d.mas(dep_expr(e, &dep)));
+            let d = operandos(&node.kind).ok_or(no)?.into_iter().fold(Dep::default(), |d, e| d.mas(dep_expr(e, &dep)));
             dep.insert(b.clone(), d);
         }
     }
-    let [y] = terminator_exprs(&reg.term)[..] else { return None };
-    let NodeKind::PrimOp { name, sem, args } = &m.node(*reg.nodes.iter().find(|n| matches!(y, Expr::Var(v) if m.node(**n).bindings[0] == *v))?).kind else {
-        return None;
-    };
-    let ([a, b], "f32.mul", Some(OpSem::Float(s))) = (args.as_slice(), name.as_str(), sem) else { return None };
-    if *s == FloatSem::Ieee754 {
-        return None;
-    }
+    let (a, b) = factores(m, reg).map_err(|f| f.o_en(fold))?;
     let de = |e| dep_expr(e, &dep).de & (DE_T | DE_O);
     let (peso, entrada) = match (de(a), de(b)) {
         (DE_O, DE_T) => (a, b),
         (DE_T, DE_O) => (b, a),
-        _ => return None,
+        _ => return Err(no("los factores del producto no son uno de la columna `e % n` de la salida y otro de la fila `e / n`")),
     };
-    Some(Producto { fold, peso: factor(m, &reg.nodes, peso)?, entrada: factor(m, &reg.nodes, entrada)? })
+    let factor = |e| factor(m, &reg.nodes, e).ok_or(no(NO_CABE));
+    Ok(Producto { fold, peso: factor(peso)?, entrada: factor(entrada)? })
 }
 
 /// Los extremos y el valor inicial del `fold`, ya escritos.
-struct Suma {
-    fin: String,
-    inicial: String,
-    indice: TypeExpr,
-    ty: TypeExpr,
+pub(super) struct Suma {
+    pub(super) fin: String,
+    pub(super) inicial: String,
+    pub(super) indice: TypeExpr,
+    pub(super) ty: TypeExpr,
 }
+
+/// Comprueba qué elementos de una matriz de 8 × 8 lleva cada hilo, que Metal no lo promete.
+const PROLOGO_BLOQUES: &str = "\tconst uint osir_fm = ((osir_lane / 4u) & 4u) | ((osir_lane / 2u) & 3u);\n\
+     \tconst uint osir_fn = (((osir_lane / 4u) & 2u) << 1u) | ((osir_lane & 1u) << 1u);\n\
+     \tosir_s[osir_lid] = float(osir_lid);\n\
+     \tosir_s[osir_lid + 32u] = float(osir_lid + 32u);\n\
+     \tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+     \tsimdgroup_float8x8 osir_check;\n\
+     \tsimdgroup_load(osir_check, osir_s, 8);\n\
+     \tconst bool osir_layout_ok = osir_check.thread_elements()[0] == float(8u * osir_fm + osir_fn) && osir_check.thread_elements()[1] == float(8u * osir_fm + osir_fn + 1u);\n";
 
 const DESENROLLA: &str = "#pragma clang loop unroll(full)";
 
@@ -182,7 +209,7 @@ const VUELTA_COLA: usize = 80;
 
 impl KernelBuilder<'_> {
     /// Los valores de la salida `(t, o)`: los nodos de antes del `fold`.
-    fn de_la_salida(&mut self, f: &Forma, (o, t): (&str, &str), idx_var: &str, body: RegionId) -> Option<Elemento> {
+    pub(super) fn de_la_salida(&mut self, f: &Forma, (o, t): (&str, &str), idx_var: &str, body: RegionId) -> Option<Elemento> {
         let u64t = TypeExpr::u64_wrap();
         let e = self.tmp("ulong", format!("({t} * osir_n + {o})"));
         self.pon_cota(&e, "osir_lo".into(), "(osir_hi - 1ul)".into());
@@ -201,14 +228,14 @@ impl KernelBuilder<'_> {
     }
 
     /// La fila de pesos o de entrada `mas` más allá de `ini`, sin pasar de la última.
-    fn fila_hasta(&mut self, ini: &str, mas: &str, de_t: bool) -> String {
+    pub(super) fn fila_hasta(&mut self, ini: &str, mas: &str, de_t: bool) -> String {
         let (lo, hi) = if de_t { ("osir_ta", "osir_tb") } else { ("osir_oa", "(osir_ob - 1ul)") };
         let v = self.tmp("ulong", format!("min({ini} + {mas}, {hi})"));
         self.pon_cota(&v, lo.into(), hi.into());
         v
     }
 
-    fn suma(&mut self, fold: NodeId) -> Option<Suma> {
+    pub(super) fn suma(&mut self, fold: NodeId) -> Option<Suma> {
         let NodeKind::Fold { acc_ty, end, init, .. } = &self.m.node(fold).kind.clone() else { return None };
         let (fin, indice) = self.expr(end, Some(&TypeExpr::u64_wrap())).ok()?;
         let (inicial, _) = self.expr(init, Some(acc_ty)).ok()?;
@@ -217,7 +244,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Un factor de la vuelta `p` con los valores de `el`: el nombre de su temporal.
-    fn factor(&mut self, fold: NodeId, factor: &Factor, el: &Elemento, p: &str, s: &Suma) -> Option<String> {
+    pub(super) fn factor(&mut self, fold: NodeId, factor: &Factor, el: &Elemento, p: &str, s: &Suma) -> Option<String> {
         let NodeKind::Fold { idx_var, body, .. } = self.m.node(fold).kind.clone() else { return None };
         self.locals.clone_from(&el.locals);
         self.locals.insert(idx_var, (p.to_string(), s.indice.clone()));
@@ -228,7 +255,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Los nodos de después del `fold` y lo que se escribe.
-    fn resultado(&mut self, f: &Forma, fold: NodeId, el: &Elemento, total: (String, &TypeExpr), body: RegionId, out_ty: &TypeExpr) -> Option<String> {
+    pub(super) fn resultado(&mut self, f: &Forma, fold: NodeId, el: &Elemento, total: (String, &TypeExpr), body: RegionId, out_ty: &TypeExpr) -> Option<String> {
         self.locals.clone_from(&el.locals);
         self.locals.insert(self.m.node(fold).bindings[0].clone(), (total.0, total.1.clone()));
         self.nodos(body, &f.despues).ok()?;
@@ -266,7 +293,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Las vueltas del `fold` que caben en una tesela, y la última.
-    fn guardas_del_fold(&mut self, s: &Suma, multiplo: bool) -> Option<String> {
+    pub(super) fn guardas_del_fold(&mut self, s: &Suma, multiplo: bool) -> Option<String> {
         let (_, hi) = self.cota(&s.fin, &s.indice)?;
         self.guarda(format!("{hi} > 0ul"));
         self.guarda(format!("((ulong)({})) <= 0x7ffffffful", s.fin));
@@ -278,7 +305,7 @@ impl KernelBuilder<'_> {
     }
 
     /// Índice de vuelta a partir de una expresión `uint` ya construida (p. ej. con `|` sobre bits disjuntos).
-    fn vuelta_expr(&mut self, s: &Suma, expr_u32: &str, ultima: &str) -> Option<String> {
+    pub(super) fn vuelta_expr(&mut self, s: &Suma, expr_u32: &str, ultima: &str) -> Option<String> {
         let (it, d) = (self.ty(&s.indice).ok()?, self.fresh());
         self.push(format!("const {it} {d} = ({it})({expr_u32});"));
         self.pon_cota(&d, "0ul".into(), ultima.into());
@@ -682,7 +709,7 @@ const fn tramos_a_la_vez(pesos: u32, entrada: u32) -> u32 {
     if 2 * TRAMO * (pesos + entrada) * 4 <= 24 << 10 { 2 } else { 1 }
 }
 
-fn es_temporal(v: &str) -> bool {
+pub(super) fn es_temporal(v: &str) -> bool {
     v.strip_prefix('t').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
@@ -700,13 +727,18 @@ impl FnLowerer<'_> {
         threads: &MetalThreads,
         filas: Filas,
     ) -> Option<(String, MetalKernel, bool)> {
-        let f = analiza(self.m, body, idx_var, false, true)?;
-        let p = producto(self.m, &f, idx_var)?;
+        let f = self.o_motivo(analiza(self.m, body, idx_var, false, true))?;
+        let p = self.o_motivo(producto(self.m, &f, idx_var))?;
         let mut k = KernelBuilder::new(self.m, &self.func.name, types, &self.out.records);
         k.ranged = self.out.ranged;
         k.una_version = true;
         let tout = k.ty(out_ty).ok()?;
-        k.salida_suelta(&f, &p, idx_var, body, out_ty)?;
+        let bloques = filas == Filas::Bloques;
+        if bloques {
+            k.salida_en_cadena(&f, &p, idx_var, body, out_ty)?;
+        } else {
+            k.salida_suelta(&f, &p, idx_var, body, out_ty)?;
+        }
         if !k.atomic_slices.is_empty() {
             return None;
         }
@@ -714,7 +746,8 @@ impl FnLowerer<'_> {
         k.push(CORTE);
         let (n, _) = k.expr(&f.n, Some(&TypeExpr::u64_wrap())).ok()?;
         k.vistos = Some(HashMap::new());
-        k.spec = Some(Spec::new(k.next));
+        // Por bloques, los límites se miran dentro ([`super::bloques`]).
+        k.spec = (!bloques).then(|| Spec::new(k.next));
         k.sin_cota = false;
         k.depth += 1;
         let fuera = std::mem::take(&mut k.lines);
@@ -732,6 +765,11 @@ impl FnLowerer<'_> {
                 k.tesela_de_cadenas(&f, &p, (pesos, entrada), idx_var, body, out_ty)?;
                 let suyas = 32 / CADENAS * pesos;
                 (64, 2 * suyas, entrada, 32, suyas, entrada, String::new(), None, String::new())
+            }
+            (Filas::Bloques, _) => {
+                let factores = k.tesela_en_registros(&f, &p, idx_var, body, out_ty)?;
+                let lado = super::bloques::LADO;
+                (32, lado, lado, 32, lado, lado, "\tthreadgroup float osir_s[64];\n".to_string(), Some(factores), PROLOGO_BLOQUES.to_string())
             }
             (_, Some((nt_o, nt_t))) => {
                 use crate::layout::civic::{TileCell, verify_read_staging, verify_write_coverage};
@@ -792,7 +830,9 @@ impl FnLowerer<'_> {
             }
             _ => return None,
         };
-        k.push("osir_hecho = true;");
+        if !bloques {
+            k.push("osir_hecho = true;");
+        }
         // Las matrices no se ven desde [`granos`]: en su lugar mira la misma cadena escrita con `fma`,
         // citando todos los temporales de pesos y entrada para que `sin_sobras` vigile cada lectura.
         let testigo = match prueba {
@@ -817,13 +857,13 @@ impl FnLowerer<'_> {
         };
         k.depth -= 1;
         let dentro = std::mem::replace(&mut k.lines, fuera);
-        let spec = k.spec.take()?;
+        let spec = k.spec.take();
         k.vistos = None;
-        if k.sin_cota || spec.accesos == 0 {
-            return None;
+        if spec.as_ref().map_or(!bloques, |spec| k.sin_cota || spec.accesos == 0) {
+            return self.o_motivo(Err(Motivo::suelto("no se puede comprobar antes del bucle que todos los índices caben en sus tablas")));
         }
         let mut guardas: Vec<String> = Vec::new();
-        for g in spec.guardas {
+        for g in spec.map_or(vec!["true".into()], |s| s.guardas) {
             if !guardas.contains(&g) {
                 guardas.push(g);
             }
@@ -839,7 +879,7 @@ impl FnLowerer<'_> {
             rapida = format!("{rapida}\n{texto}");
         }
         // Sin saber que ningún paso puede dar un subnormal, no hay teselas de estas.
-        let (mut rapida, duda) = granos::sin_sobras(&rapida, &k.capturas_f32())?;
+        let (mut rapida, duda) = self.o_motivo(granos::sin_sobras(&rapida, &k.capturas_f32()).ok_or(Motivo::suelto(SUBNORMALES)))?;
         if let Some((_, probadas, a)) = &testigo {
             let desde = rapida.find(&format!("\t\tfloat {a} = 0.0f;"))?;
             probadas.iter().all(|p| rapida[desde..].contains(p.as_str())).then_some(())?;
@@ -849,11 +889,14 @@ impl FnLowerer<'_> {
         let mut bufs = vec![MetalBuffer::Slice { name: out_name.to_string(), write: true }, MetalBuffer::Count];
         let (extra, xb) = k.extra_params(bufs.len()).ok()?;
         bufs.extend(xb);
-        let cuantas = dato(&k, &bufs, &n)?;
+        let cuantas = match &f.n {
+            Expr::Lit(Literal::UInt(c), _) if bloques => c.to_string(),
+            _ => self.o_motivo(dato(&k, &bufs, &n).ok_or(Motivo::suelto(N_CALCULADO)))?,
+        };
         let (sub_decl, sub_flag) = k.subn_wrap("\t");
         let base = if k.ranged { "osir_base" } else { "0ul" };
         *self.out.fila.borrow_mut() = Some(f.n.clone());
-        let duda = if memoria.is_empty() {
+        let duda = if memoria.is_empty() || bloques {
             format!("\t\tif (simd_any({duda})) osir_hecho = false;\n")
         } else {
             let todas: Vec<String> = (0..hilos / 32).map(|i| format!("osir_dudas[{i}]")).collect();

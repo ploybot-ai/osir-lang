@@ -183,6 +183,8 @@ pub struct Grafo {
     pub nodos: Vec<Nodo>,
     pub entradas: Vec<Entrada>,
     pub salidas: Vec<String>,
+    /// Lo que el fichero dice de sus salidas y de los valores intermedios.
+    pub declara: Vec<Entrada>,
     pub pesos: Vec<(String, Datos)>,
 }
 
@@ -195,6 +197,7 @@ pub struct Funcion {
     pub salidas: Vec<String>,
     pub attrs: Vec<String>,
     pub defecto: BTreeMap<String, Attr>,
+    pub declara: Vec<Entrada>,
     pub nodos: Vec<Nodo>,
 }
 
@@ -514,7 +517,12 @@ fn grafo(data: &[u8], hondura: usize) -> Result<Grafo, String> {
             2 => g.nombre = r.string()?,
             5 => g.pesos.push(tensor(r.bytes()?)?),
             11 => g.entradas.push(entrada(r.bytes()?)?),
-            12 => g.salidas.push(entrada(r.bytes()?)?.nombre),
+            12 => {
+                let e = entrada(r.bytes()?)?;
+                g.salidas.push(e.nombre.clone());
+                g.declara.push(e);
+            }
+            13 => g.declara.push(entrada(r.bytes()?)?),
             15 => return Err("ONNX: los pesos dispersos no están admitidos".into()),
             _ => return Ok(false),
         }
@@ -541,7 +549,7 @@ fn opset(data: &[u8], out: &mut BTreeMap<String, i64>) -> Result<(), String> {
 }
 
 fn funcion(data: &[u8]) -> Result<Funcion, String> {
-    let mut f = Funcion { nombre: String::new(), dominio: String::new(), entradas: vec![], salidas: vec![], attrs: vec![], defecto: BTreeMap::new(), nodos: vec![] };
+    let mut f = Funcion { nombre: String::new(), dominio: String::new(), entradas: vec![], salidas: vec![], attrs: vec![], defecto: BTreeMap::new(), declara: vec![], nodos: vec![] };
     campos(data, |c, w, r| {
         if w != 2 {
             return Ok(false);
@@ -558,6 +566,7 @@ fn funcion(data: &[u8]) -> Result<Funcion, String> {
                     f.defecto.insert(k, a);
                 }
             }
+            12 => f.declara.push(entrada(r.bytes()?)?),
             _ => return Ok(false),
         }
         Ok(true)

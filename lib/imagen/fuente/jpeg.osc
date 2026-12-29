@@ -1,0 +1,719 @@
+// ----- JPEG (ITU T.81), secuencial y progresivo con Huffman y 8 bits -----
+//
+// Las cuentas son las de libjpeg-turbo, bit a bit: la transformada entera «islow», el croma interpolado y el paso a RGB en coma fija.
+// `c` guarda 16 números por componente: 0 su nombre, 1 y 2 su muestreo, 3 su tabla de cuantización, 4 y 5 sus bloques a lo ancho y a
+// lo alto, 6 dónde empiezan sus coeficientes, 7 dónde su plano, 8 la última continua, 9 y 10 sus tablas de Huffman.
+
+// Dónde está el marcador que sigue a p, sin contar los de relleno.
+fn im_jpg_marca(x: [u8], p0) -> u64 {
+  p = p0
+  while p + 1 < len(x) && !(x[p] == 255 && x[p + 1] != 0 && x[p + 1] != 255) { p += 1 }
+  return p
+}
+
+// La posición de la cabecera de imagen (SOF), o el final si no hay.
+fn im_jpg_sof(x: [u8]) -> u64 {
+  p = im_jpg_marca(x, 2)
+  sigue = true
+  while sigue {
+    m = im_u8(x, p + 1)
+    sof = m >= 0xc0 && m < 0xd0 && m != 0xc4 && m != 0xc8 && m != 0xcc
+    solo = m >= 0xd0 && m < 0xd9 || m == 1
+    sigue = !sof && p + 4 < len(x) && m != 0xda && m != 0xd9
+    if sigue { p = im_jpg_marca(x, solo ? p + 2 : p + 2 + im_be2(x, p + 2)) } else { p = sof ? p : len(x) }
+  }
+  return p
+}
+
+fn im_jpg_mide(x: [u8]) -> u64, u64 {
+  p = im_jpg_sof(x)
+  return im_be2(x, p + 5), im_be2(x, p + 7)
+}
+
+// Copia los datos desde p hasta el siguiente marcador, sin los ceros que siguen a cada 255. Da cuántos son y dónde está el marcador.
+fn im_jpg_tramo(x: [u8], p0, e: mut [u8]) -> u64, u64 {
+  p = p0
+  n = 0
+  fin = len(x)
+  sigue = true
+  while sigue {
+    limpio = false
+    if p + 8 <= fin {
+      v = im_w64(x, p)
+      // Algún byte de v vale 255 si alguno de su contrario vale cero.
+      z = v ^ 0xffffffffffffffff
+      limpio = z - 0x0101010101010101 & v & 0x8080808080808080 == 0
+      if limpio {
+        im_p64(e, n, v)
+        p += 8
+        n += 8
+      }
+    }
+    if !limpio {
+      k = 0
+      while sigue && k < 8 {
+        a = im_u8(x, p)
+        b = im_u8(x, p + 1)
+        if p >= fin || a == 255 && b != 0 && b != 255 { sigue = false } else {
+          if a != 255 || b == 0 {
+            e[n] = u8(a)
+            n += 1
+          }
+          p += a == 255 && b == 0 ? 2 : 1
+        }
+        k += 1
+      }
+    }
+  }
+  return n, p
+}
+
+// Las tablas de Huffman de un segmento DHT. `fh`: por tabla, 1024 casillas con el símbolo y su largo << 8, para códigos de hasta 10 bits.
+// `lh`: por tabla, el primer código que ya no es de cada largo, alineado a 16 bits, y cuánto hay que sumarle para llegar a su símbolo.
+// `fa`: en las de alterna, el valor << 16, los ceros de delante << 8 y todo lo que ocupa, si cabe en 10 bits.
+fn im_jpg_dht(x: [u8], p0, fin, fh: mut [u16; 8192], lh: mut [u64; 256], vh: mut [u8; 2048], fa: mut [i32; 4096]) -> bool {
+  p = p0
+  ok = true
+  while ok && p + 17 <= fin {
+    tc = im_u8(x, p)
+    t = (tc >> 4) * 4 + (tc & 3)
+    n = 0
+    for i in 1..17 { n += im_u8(x, p + i) }
+    ok = tc >> 4 < 2 && tc & 15 < 4 && n <= 256 && p + 17 + n <= fin
+    if ok {
+      f = fh[t * 1024..+1024]
+      for i in 0..1024 { f[i] = 0 }
+      for i in 0..n { vh[t * 256 + i] = x[p + 17 + i] }
+      cod = 0
+      j = 0
+      for l in 1..17 {
+        m = im_u8(x, p + l)
+        lh[t * 32 + 15 + l & 255] = j - cod
+        for i in 0..m {
+          if l <= 10 && cod + i < 1 << l {
+            v = u16(vh[t * 256 + (j + i & 255)]) | u16(l << 8)
+            im_llena16(f[cod + i << 10 - l..+1 << 10 - l], v)
+          }
+        }
+        j += m
+        cod += m
+        ok = ok && cod <= 1 << l
+        lh[t * 32 + l - 1] = cod << 16 - l
+        cod = cod << 1
+      }
+      if ok && t >= 4 {
+        g = fa[(t - 4) * 1024..+1024]
+        for i in 0..1024 {
+          v = u64(f[i])
+          l = v >> 8
+          s = v & 15
+          r = v >> 4 & 15
+          g[i] = 0
+          if l > 0 && s > 0 && l + s <= 10 {
+            b = i >> 10 - l - s & (1 << s) - 1
+            a = b < 1 << s - 1 ? i32(b) - i32(1 << s) + 1 : i32(b)
+            g[i] = a << 16 | i32(r << 8 | l + s)
+          }
+        }
+      }
+      p += 17 + n
+    }
+  }
+  return ok
+}
+
+fn im_llena16(y: mut [u16], v: u16) {
+  for i in 0..len(y) { y[i] = v }
+}
+
+// El siguiente símbolo: `acc` lleva los bits que vienen arriba del todo. Da también cuántos ocupa; 17 si no es de la tabla.
+fn im_jpg_simbolo(acc, t, fh: [u16; 8192], lh: [u64; 256], vh: [u8; 2048]) -> u64, u64 inline {
+  e = u64(fh[(t & 7) << 10 | acc >> 54])
+  l = e >> 8
+  s = e & 255
+  if l == 0 {
+    a = acc >> 48
+    l = 11
+    while l < 17 && a >= lh[(t & 7) * 32 + (l & 31) - 1 & 255] max 8 { l += 1 }
+    s = l < 17 ? u64(vh[(t & 7) * 256 + ((a >> 16 - l) + lh[(t & 7) * 32 + 15 + l & 255] & 255)]) : 0
+  }
+  return s, l
+}
+
+// Un valor de `s` bits, con 0 < s < 17, de los que hay arriba.
+fn im_jpg_valor(acc, s) -> i32 inline {
+  v = i32(acc >> 64 - s)
+  return v < i32(1 << s - 1) ? v - i32(1 << s) + 1 : v
+}
+
+// Un bloque secuencial. Da por dónde se queda, la continua y el último coeficiente que hay (99 si está mal).
+fn im_jpg_bloque(e: [u8], zz: [u8], td, ta, fh: [u16; 8192], lh: [u64; 256], vh: [u8; 2048], fa: [i32; 4096], b: mut [i16], p0, acc0, nb0, dc0: i32) -> u64, u64, u64, i32, u64 inline {
+  acc = acc0 | im_wb64(e, p0) >> nb0
+  p = p0 + (63 - nb0 >> 3)
+  nb = nb0 | 56
+  s, l = im_jpg_simbolo(acc, td, fh, lh, vh)
+  mal = l > 16 || s > 15
+  acc = acc << (l & 31)
+  dc = dc0
+  if s > 0 && !mal {
+    dc += im_jpg_valor(acc, s)
+    acc = acc << s
+  }
+  nb -= l + s
+  b[0] = i16(dc)
+  ult = 0
+  k = mal ? 64 : 1
+  ga = fa[(ta & 3) * 1024..+1024]
+  while k < 64 max 64 {
+    acc |= im_wb64(e, p) >> nb
+    p += 63 - nb >> 3
+    nb |= 56
+    f = ga[acc >> 54]
+    if f != 0 {
+      k += u64(f >> 8 & 15)
+      b[u64(zz[k & 63])] = i16(f >> 16)
+      ult = k
+      k += 1
+      n = u64(f & 255)
+      acc = acc << n
+      nb -= n
+      // Cabe otro sin volver a llenar.
+      f = ga[acc >> 54]
+      if f != 0 && k < 64 {
+        k += u64(f >> 8 & 15)
+        b[u64(zz[k & 63])] = i16(f >> 16)
+        ult = k
+        k += 1
+        n = u64(f & 255)
+        acc = acc << n
+        nb -= n
+      }
+    } else {
+      s, l = im_jpg_simbolo(acc, ta + 4, fh, lh, vh)
+      acc = acc << (l & 31)
+      nb -= l
+      mal = mal || l > 16
+      r = s >> 4
+      s = s & 15
+      if s == 0 { k += r == 15 ? 16 : 64 } else {
+        k += r
+        b[u64(zz[k & 63])] = i16(im_jpg_valor(acc, s))
+        ult = k
+        acc = acc << s
+        nb -= s
+        k += 1
+      }
+    }
+  }
+  return p, acc, nb, dc, mal || ult > 63 ? 99 : ult
+}
+
+// Un bloque de una pasada progresiva de alterna, la primera o las que la afinan. `eob`: cuántos bloques seguidos, con este, ya no traen nada.
+fn im_jpg_alterna(e: [u8], zz: [u8], ta, fh: [u16; 8192], lh: [u64; 256], vh: [u8; 2048], b: mut [i16], ss, se, ah, al, p0, acc0, nb0, eob0) -> u64, u64, u64, u64, u64 {
+  p = p0
+  acc = acc0
+  nb = nb0
+  eob = eob0
+  ult = 0
+  mal = false
+  k = ss
+  uno = i32(1 << al)
+  if ah == 0 {
+    if eob > 0 { eob -= 1 } else {
+      while k <= se {
+        acc |= im_wb64(e, p) >> nb
+        p += 63 - nb >> 3
+        nb |= 56
+        s, l = im_jpg_simbolo(acc, ta + 4, fh, lh, vh)
+        acc = acc << (l & 31)
+        nb -= l
+        mal = mal || l > 16
+        r = s >> 4
+        s = s & 15
+        if s > 0 {
+          k += r
+          b[u64(zz[k & 63])] = i16(im_jpg_valor(acc, s) * uno)
+          ult = k
+          acc = acc << s
+          nb -= s
+          k += 1
+        } else if r == 15 { k += 16 } else {
+          eob = (1 << r) - 1 + (r > 0 ? acc >> 64 - r : 0)
+          acc = acc << r
+          nb -= r
+          k = 64
+        }
+      }
+    }
+  } else {
+    while k <= se && eob == 0 {
+      acc |= im_wb64(e, p) >> nb
+      p += 63 - nb >> 3
+      nb |= 56
+      s, l = im_jpg_simbolo(acc, ta + 4, fh, lh, vh)
+      acc = acc << (l & 31)
+      nb -= l
+      mal = mal || l > 16 || s & 15 > 1
+      r = s >> 4
+      s = s & 15
+      nuevo: i32 = 0
+      if s > 0 {
+        nuevo = acc >> 63 == 1 ? uno : -uno
+        acc = acc << 1
+        nb -= 1
+      } else if r < 15 {
+        eob = (1 << r) + (r > 0 ? acc >> 64 - r : 0)
+        acc = acc << r
+        nb -= r
+      }
+      if eob == 0 {
+        // Pasa por encima de los que ya hay, que se afinan, y de `r` ceros.
+        sigue = true
+        while sigue && k <= se {
+          z = u64(zz[k & 63])
+          v = i32(b[z])
+          if v != 0 {
+            if nb == 0 {
+              acc = im_wb64(e, p)
+              p += 7
+              nb = 56
+            }
+            if acc >> 63 == 1 && v & uno == 0 { b[z] = i16(v > 0 ? v + uno : v - uno) }
+            acc = acc << 1
+            nb -= 1
+          } else if r == 0 { sigue = false } else { r -= 1 }
+          if sigue { k += 1 }
+        }
+        if nuevo != 0 && k <= se {
+          b[u64(zz[k & 63])] = i16(nuevo)
+          ult = k
+        }
+        k += 1
+      }
+    }
+    if eob > 0 {
+      while k <= se {
+        z = u64(zz[k & 63])
+        v = i32(b[z])
+        if v != 0 {
+          if nb == 0 {
+            acc = im_wb64(e, p)
+            p += 7
+            nb = 56
+          }
+          if acc >> 63 == 1 && v & uno == 0 { b[z] = i16(v > 0 ? v + uno : v - uno) }
+          acc = acc << 1
+          nb -= 1
+        }
+        k += 1
+      }
+      eob -= 1
+    }
+  }
+  return p, acc, nb, eob, mal || ult > 63 ? 99 : ult
+}
+
+// Los bloques [c0, c1) de la fila `r` del barrido. `orden` dice qué componentes lleva. Da el estado de la lectura, y si va bien.
+fn im_jpg_mcus(e: [u8], n, zz: [u8], fh: [u16; 8192], lh: [u64; 256], vh: [u8; 2048], fa: [i32; 4096], co: mut [i16], ul: mut [u8], c: mut [u64; 64], orden, ns, prog: bool, entera: bool, ss, se, ah, al, r, c0, c1, p0, acc0, nb0, eob0) -> u64, u64, u64, u64, bool {
+  p = p0
+  acc = acc0
+  nb = nb0
+  eob = eob0
+  ok = true
+  j = c0
+  while ok && j < c1 {
+    for i in 0..ns {
+      z = (orden >> i * 8 & 3) * 16
+      suelta = ns == 1
+      hs = suelta ? 1 : c[z + 1]
+      vs = suelta ? 1 : c[z + 2]
+      base = c[z + 6] + (entera ? r * vs * c[z + 4] : 0)
+      m = 0
+      while ok && m < vs * hs {
+        v = m / hs
+        h = m - v * hs
+        q = base + v * c[z + 4] + j * hs + h
+        b = co[q * 64..+64]
+        if !prog {
+          p, acc, nb, dc, u = im_jpg_bloque(e, zz, c[z + 9], c[z + 10], fh, lh, vh, fa, b, p, acc, nb, i32(c[z + 8]))
+          c[z + 8] = u64(dc)
+          ul[q] = u8(u)
+          ok = ok && u < 64
+        } else if ss == 0 {
+          acc |= im_wb64(e, p) >> nb
+          p += 63 - nb >> 3
+          nb |= 56
+          if ah == 0 {
+            s, l = im_jpg_simbolo(acc, c[z + 9], fh, lh, vh)
+            ok = ok && l < 17 && s < 16
+            acc = acc << (l & 31)
+            dc = i32(c[z + 8])
+            if s > 0 && ok {
+              dc += im_jpg_valor(acc, s)
+              acc = acc << s
+            }
+            nb -= l + s
+            c[z + 8] = u64(dc)
+            b[0] = i16(dc << i32(al))
+          } else {
+            if acc >> 63 == 1 { b[0] = b[0] | i16(1 << al) }
+            acc = acc << 1
+            nb -= 1
+          }
+        } else {
+          p, acc, nb, eob, u = im_jpg_alterna(e, zz, c[z + 10], fh, lh, vh, b, ss, se, ah, al, p, acc, nb, eob)
+          ul[q] = max(ul[q], u8(u))
+          ok = ok && u < 64
+        }
+        // Leer más de lo que hay es que falta un trozo.
+        ok = ok && p * 8 - nb <= n * 8
+        m += 1
+      }
+    }
+    j += 1
+  }
+  return p, acc, nb, eob, ok
+}
+
+// Una de las dos vueltas de la transformada: la de cada columna de `a`, que queda como una fila de `b`.
+fn im_jpg_vuelta(a: [i32; 64], b: mut [i32; 64], red: i32, des: i32) inline {
+  for i in 0..8 {
+    z2 = a[i + 16]
+    z3 = a[i + 48]
+    z1 = (z2 + z3) * 4433
+    t2 = z1 - z3 * 15137
+    t3 = z1 + z2 * 6270
+    t0 = a[i] + a[i + 32] << 13
+    t1 = a[i] - a[i + 32] << 13
+    e0 = t0 + t3 + red
+    e3 = t0 - t3 + red
+    e1 = t1 + t2 + red
+    e2 = t1 - t2 + red
+    t0 = a[i + 56]
+    t1 = a[i + 40]
+    t2 = a[i + 24]
+    t3 = a[i + 8]
+    z5 = (t0 + t2 + t1 + t3) * 9633
+    z1 = (t0 + t3) * 7373
+    z2 = (t1 + t2) * 20995
+    z3 = z5 - (t0 + t2) * 16069
+    z4 = z5 - (t1 + t3) * 3196
+    t0 = t0 * 2446 - z1 + z3
+    t1 = t1 * 16819 - z2 + z4
+    t2 = t2 * 25172 - z2 + z3
+    t3 = t3 * 12299 - z1 + z4
+    b[i * 8] = e0 + t3 >> des
+    b[i * 8 + 7] = e0 - t3 >> des
+    b[i * 8 + 1] = e1 + t2 >> des
+    b[i * 8 + 6] = e1 - t2 >> des
+    b[i * 8 + 2] = e2 + t1 >> des
+    b[i * 8 + 5] = e2 - t1 >> des
+    b[i * 8 + 3] = e3 + t0 >> des
+    b[i * 8 + 4] = e3 - t0 >> des
+  }
+}
+
+// De coeficientes a píxeles, en `y` desde `en` con filas de `paso`.
+fn im_jpg_idct(co: [i16], qt: [u16], a: mut [i32; 64], b: mut [i32; 64], y: mut [u8], en, paso) {
+  m = co[0..+64]
+  q = qt[0..+64]
+  for i in 0..64 { a[i] = i32(m[i]) * i32(q[i]) }
+  im_jpg_vuelta(a, b, 1024, 11)
+  im_jpg_vuelta(b, a, 131072, 18)
+  for i in 0..8 {
+    o = y[en + i * paso..+8]
+    f = a[i * 8..+8]
+    for j in 0..8 { o[j] = im_c8(f[j] + 128) }
+  }
+}
+
+// La transformada de una fila entera de MCU. Si los coeficientes son solo de esa fila, los deja a cero para la siguiente.
+fn im_jpg_fila(co: mut [i16], ul: mut [u8], c: [u64; 64], nc, qt: [u16; 256], a: mut [i32; 64], b: mut [i32; 64], pl: mut [u8], r, entera: bool) {
+  for i in 0..nc {
+    z = i * 16
+    bw = c[z + 4]
+    vs = c[z + 2]
+    for v in 0..vs {
+      for h in 0..bw {
+        q = c[z + 6] + (entera ? r * vs * bw : 0) + v * bw + h
+        en = c[z + 7] + (r * vs + v) * bw * 64 + h * 8
+        m = co[q * 64..+64]
+        if ul[q] == 0 {
+          d = im_c8((i32(m[0]) * i32(qt[c[z + 3] * 64]) * 4 + 16 >> 5) + 128)
+          for k in 0..8 { im_llena(pl[en + k * bw * 8..+8], d) }
+        } else { im_jpg_idct(m, qt[c[z + 3] * 64..+64], a, b, pl, en, bw * 8) }
+        if !entera {
+          for k in 0..64 { m[k] = 0 }
+          ul[q] = 0
+        }
+      }
+    }
+  }
+}
+
+// Una fila de un componente a todo lo ancho. `cerca` y `lejos` son su fila y la vecina; `n`, lo que mide la suya.
+fn im_jpg_sube(cerca: [u8], lejos: [u8], n, rh, rv, abajo: bool, y: mut [u8]) {
+  if rh == 1 && rv == 1 { im_copia(cerca[0..+n], y) } else if rh == 1 && rv == 2 {
+    m: i32 = abajo ? i32(2) : i32(1)
+    a = cerca[0..+n]
+    b = lejos[0..+n]
+    o = y[0..+n]
+    for i in 0..n { o[i] = u8(i32(a[i]) * 3 + i32(b[i]) + m >> 2) }
+  } else if rh == 2 && rv == 1 && n > 2 {
+    y[0] = cerca[0]
+    y[1] = u8(u32(cerca[0]) * 3 + u32(cerca[1]) + 2 >> 2)
+    a = cerca[0..+n]
+    o = y[2..+n * 2 - 4]
+    for i in 0..n - 2 {
+      v = u32(a[i + 1]) * 3
+      o[i * 2] = u8(v + u32(a[i]) + 1 >> 2)
+      o[i * 2 + 1] = u8(v + u32(a[i + 2]) + 2 >> 2)
+    }
+    y[n * 2 - 2] = u8(u32(a[n - 1]) * 3 + u32(a[n - 2]) + 1 >> 2)
+    y[n * 2 - 1] = a[n - 1]
+  } else if rh == 2 && rv == 2 && n > 2 {
+    a = cerca[0..+n]
+    b = lejos[0..+n]
+    s = u32(a[0]) * 3 + u32(b[0])
+    t = u32(a[1]) * 3 + u32(b[1])
+    y[0] = u8(s * 4 + 8 >> 4)
+    y[1] = u8(s * 3 + t + 7 >> 4)
+    o = y[2..+n * 2 - 4]
+    for i in 0..n - 2 {
+      s = u32(a[i]) * 3 + u32(b[i])
+      t = (u32(a[i + 1]) * 3 + u32(b[i + 1])) * 3
+      u = u32(a[i + 2]) * 3 + u32(b[i + 2])
+      o[i * 2] = u8(t + s + 8 >> 4)
+      o[i * 2 + 1] = u8(t + u + 7 >> 4)
+    }
+    s = u32(a[n - 2]) * 3 + u32(b[n - 2])
+    t = u32(a[n - 1]) * 3 + u32(b[n - 1])
+    y[n * 2 - 2] = u8(t * 3 + s + 8 >> 4)
+    y[n * 2 - 1] = u8(t * 4 + 7 >> 4)
+  } else {
+    for i in 0..n { im_llena(y[i * rh..+rh], cerca[i]) }
+  }
+}
+
+// De luma y croma a RGB: el rojo, el verde y el azul de una fila, separados.
+fn im_jpg_ycc(l: [u8], u: [u8], v: [u8], y: mut [u8], w) {
+  a = l[0..+w]
+  b = u[0..+w]
+  c = v[0..+w]
+  o = y[0..+w * 3]
+  for j in 0..w {
+    s = i32(a[j])
+    p = i32(b[j]) - 128
+    q = i32(c[j]) - 128
+    o[j * 3] = im_c8(s + (q * 91881 + 32768 >> 16))
+    o[j * 3 + 1] = im_c8(s + (32768 - p * 22554 - q * 46802 >> 16))
+    o[j * 3 + 2] = im_c8(s + (p * 116130 + 32768 >> 16))
+  }
+}
+
+// Junta los planos. `color`: 0 gris, 1 luma y croma, 2 RGB, 3 CMYK, 4 luma, croma y negro.
+fn im_jpg_junta(c: [u64; 64], nc, color, hm, vm, pl: [u8], h, w, y: mut [u8]) {
+  f = new [u8; (w + 32) * 4]
+  an = w + 32
+  for i in 0..h {
+    for k in 0..nc {
+      z = k * 16
+      rh = hm / max(c[z + 1], 1)
+      rv = vm / max(c[z + 2], 1)
+      n = (w * c[z + 1] + hm - 1) / hm
+      alto = (h * c[z + 2] + vm - 1) / vm
+      r = min(i / rv, alto - 1)
+      abajo = i % rv > 0
+      s = abajo ? min(r + 1, alto - 1) : r - min(r, 1)
+      im_jpg_sube(pl[c[z + 7] + r * c[z + 4] * 8..+n], pl[c[z + 7] + s * c[z + 4] * 8..+n], n, rh, rv, abajo, f[k * an..+an])
+    }
+    o = y[i * w * 3..+w * 3]
+    if color == 0 {
+      for j in 0..w {
+        o[j * 3] = f[j]
+        o[j * 3 + 1] = f[j]
+        o[j * 3 + 2] = f[j]
+      }
+    } else if color == 1 { im_jpg_ycc(f[0..+an], f[an..+an], f[an * 2..+an], o, w) } else if color == 2 {
+      for j in 0..w {
+        o[j * 3] = f[j]
+        o[j * 3 + 1] = f[an + j]
+        o[j * 3 + 2] = f[an * 2 + j]
+      }
+    } else {
+      if color == 4 { im_jpg_ycc(f[0..+an], f[an..+an], f[an * 2..+an], o, w) }
+      for j in 0..w {
+        n = u32(color == 5 ? 255 - f[an * 3 + j] : f[an * 3 + j])
+        for k in 0..3 {
+          // Los programas de Adobe guardan la tinta al revés; en TIFF va derecha.
+          t = color == 4 ? u32(o[j * 3 + k]) : color == 5 ? u32(f[an * k + j]) : 255 - u32(f[an * k + j])
+          m = t * n + 128
+          o[j * 3 + k] = u8(n - (m + (m >> 8) >> 8))
+        }
+      }
+    }
+  }
+}
+
+// Las tablas de cuantización de un segmento DQT, ya en el orden de las filas.
+fn im_jpg_dqt(x: [u8], p0, fin, zz: [u8], qt: mut [u16; 256]) -> bool {
+  q = p0
+  ok = true
+  while ok && q < fin {
+    t = im_u8(x, q)
+    dos = t >> 4 > 0
+    ok = t & 15 < 4 && q + (dos ? 129 : 65) <= fin
+    for i in 0..64 { qt[(t & 3) * 64 + u64(zz[i])] = u16(dos ? im_be2(x, q + 1 + i * 2) : im_u8(x, q + 1 + i)) }
+    q += dos ? 129 : 65
+  }
+  return ok
+}
+
+// Las tablas de un JPEG que solo lleva eso, y cada cuántos MCU hay un reinicio.
+fn im_jpg_tablas(x: [u8], zz: [u8], qt: mut [u16; 256], fh: mut [u16; 8192], lh: mut [u64; 256], vh: mut [u8; 2048], fa: mut [i32; 4096]) -> u64 {
+  ri = 0
+  p = im_jpg_marca(x, 2)
+  while p + 4 < len(x) {
+    m = im_u8(x, p + 1)
+    fin = min(p + 2 + im_be2(x, p + 2), len(x))
+    if m == 0xdb { _a = im_jpg_dqt(x, p + 4, fin, zz, qt) } else if m == 0xc4 { _a = im_jpg_dht(x, p + 4, fin, fh, lh, vh, fa) } else if m == 0xdd { ri = im_be2(x, p + 4) }
+    p = im_jpg_marca(x, fin)
+  }
+  return ri
+}
+
+// `tablas`: un JPEG del que salen las tablas que falten, como en TIFF, o nada. `fuerza`: el color, o 9 para que lo diga el fichero.
+fn im_jpg(x: [u8], tablas: [u8], fuerza, h, w, y: mut [u8]) -> bool {
+  zz = bytes [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+  c = new [u64; 64]
+  qt = new [u16; 256]
+  fh = new [u16; 8192]
+  lh = new [u64; 256]
+  vh = new [u8; 2048]
+  fa = new [i32; 4096]
+  a = new [i32; 64]
+  b = new [i32; 64]
+  sof = im_jpg_sof(x)
+  tipo = im_u8(x, sof + 1)
+  nc = im_u8(x, sof + 9)
+  prog = tipo == 0xc2
+  ok = tipo >= 0xc0 && tipo <= 0xc2 && im_u8(x, sof + 4) == 8 && nc > 0 && nc < 5
+  hm = 1
+  vm = 1
+  for i in 0..nc & 7 {
+    z = (i & 3) * 16
+    s = im_u8(x, sof + 11 + i * 3)
+    c[z] = im_u8(x, sof + 10 + i * 3)
+    c[z + 1] = nc == 1 ? 1 : s >> 4
+    c[z + 2] = nc == 1 ? 1 : s & 15
+    c[z + 3] = im_u8(x, sof + 12 + i * 3)
+    ok = ok && c[z + 1] > 0 && c[z + 1] < 5 && c[z + 2] > 0 && c[z + 2] < 5 && c[z + 3] < 4
+    hm = max(hm, c[z + 1])
+    vm = max(vm, c[z + 2])
+  }
+  mx = (w + hm * 8 - 1) / (hm * 8)
+  my = (h + vm * 8 - 1) / (vm * 8)
+  // Si todo viene en un solo barrido basta con guardar los coeficientes de una fila.
+  sos = im_jpg_marca(x, sof + 2 + im_be2(x, sof + 2))
+  while sos + 4 < len(x) && im_u8(x, sos + 1) != 0xda && im_u8(x, sos + 1) != 0xd9 { sos = im_jpg_marca(x, sos + 2 + im_be2(x, sos + 2)) }
+  entera = prog || im_u8(x, sos + 4) != nc
+  nb = 0
+  np = 0
+  for i in 0..nc & 7 {
+    z = (i & 3) * 16
+    ok = ok && hm % max(c[z + 1], 1) == 0 && vm % max(c[z + 2], 1) == 0
+    c[z + 4] = mx * c[z + 1]
+    c[z + 5] = my * c[z + 2]
+    c[z + 6] = nb
+    c[z + 7] = np
+    nb += c[z + 4] * (entera ? c[z + 5] : c[z + 2])
+    np += c[z + 4] * c[z + 5] * 64
+  }
+  co = new [i16; ok ? nb * 64 : 1]
+  ul = new [u8; ok ? nb : 1]
+  pl = new [u8; ok ? np : 1]
+  e = new [u8; len(x) + 320]
+  ri = im_jpg_tablas(tablas, zz, qt, fh, lh, vh, fa)
+  adobe = 9
+  jfif = false
+  visto = false
+  p = im_jpg_marca(x, 2)
+  sigue = ok
+  while sigue {
+    m = im_u8(x, p + 1)
+    n = im_be2(x, p + 2)
+    fin = p + 2 + n
+    if p + 1 >= len(x) || m == 0xd9 { sigue = false } else if m >= 0xd0 && m < 0xd9 || m == 1 { fin = p + 2 } else if fin > len(x) || n < 2 {
+      ok = false
+    } else if m == 0xdb { ok = im_jpg_dqt(x, p + 4, fin, zz, qt) } else if m == 0xc4 {
+      ok = im_jpg_dht(x, p + 4, fin, fh, lh, vh, fa)
+    } else if m == 0xdd { ri = im_be2(x, p + 4) } else if m == 0xee {
+      if n >= 14 && im_be4(x, p + 4) == 0x41646f62 { adobe = im_u8(x, p + 15) }
+    } else if m == 0xe0 { jfif = jfif || im_be4(x, p + 4) == 0x4a464946 } else if m == 0xda {
+      ns = im_u8(x, p + 4)
+      orden = 0
+      ok = ns > 0 && ns < 5 && n == 6 + ns * 2
+      for i in 0..ns & 7 {
+        hay = false
+        for j in 0..nc & 7 {
+          if c[j * 16 & 63] == im_u8(x, p + 5 + i * 2) && !hay && j < nc {
+            hay = true
+            orden |= j << i * 8
+            t = im_u8(x, p + 6 + i * 2)
+            c[j * 16 + 9] = t >> 4 & 3
+            c[j * 16 + 10] = t & 3
+          }
+        }
+        ok = ok && hay
+      }
+      ss = im_u8(x, p + 5 + ns * 2)
+      se = im_u8(x, p + 6 + ns * 2)
+      ah = im_u8(x, p + 7 + ns * 2) >> 4
+      al = im_u8(x, p + 7 + ns * 2) & 15
+      ok = ok && (!prog || ss <= se && se < 64 && al < 14 && (ss > 0 && ns == 1 || ss == 0 && se == 0))
+      // Con un solo componente, los bloques van en su orden y solo los que hacen falta.
+      z = (orden & 3) * 16
+      sola = ns == 1 && nc > 1
+      ax = sola ? ((w * c[z + 1] + hm - 1) / hm + 7) / 8 : mx
+      ay = sola ? ((h * c[z + 2] + vm - 1) / vm + 7) / 8 : my
+      total = ax * ay
+      k = 0
+      q = fin
+      ok = ok && (entera || ns == nc && !visto)
+      visto = true
+      while ok && k < total {
+        nt, q = im_jpg_tramo(x, q, e)
+        for i in 0..4 { c[i * 16 + 8] = 0 }
+        ep = 0
+        acc = 0
+        bits = 0
+        eob = 0
+        hasta = ri > 0 ? min(k + ri, total) : total
+        while ok && k < hasta {
+          r = k / ax
+          c0 = k - r * ax
+          c1 = min(ax, c0 + hasta - k)
+          ep, acc, bits, eob, ok = im_jpg_mcus(e, nt, zz, fh, lh, vh, fa, co, ul, c, orden, ns, prog, entera, ss, se, ah, al, r, c0, c1, ep, acc, bits, eob)
+          k += c1 - c0
+          if ok && !entera && c1 == ax { im_jpg_fila(co, ul, c, nc, qt, a, b, pl, r, false) }
+        }
+        m = im_u8(x, q + 1)
+        ok = ok && (k >= total || m >= 0xd0 && m < 0xd8)
+        if k < total { q += 2 }
+      }
+      fin = q
+    }
+    sigue = sigue && ok
+    p = im_jpg_marca(x, fin)
+  }
+  ok = ok && visto
+  if ok && entera {
+    for r in 0..my { im_jpg_fila(co, ul, c, nc, qt, a, b, pl, r, true) }
+  }
+  rgb = c[0] == 82 && c[16] == 71 && c[32] == 66
+  color = nc < 3 ? 0 : nc == 4 ? (adobe == 2 ? 4 : 3) : adobe == 0 || adobe == 9 && !jfif && rgb ? 2 : 1
+  color = fuerza < 9 ? fuerza : color
+  if ok { im_jpg_junta(c, nc, color, hm, vm, pl, h, w, y) }
+  return ok
+}
+

@@ -65,6 +65,15 @@ impl Fuentes<'_> {
         let (file, Span { line, col }) = Textos::sin_leer(self.programa, self.recetas).donde(m.library_functions.contains(&e.function), span);
         format!("{file}:{line}:{col}: {e}")
     }
+
+    /// Dónde está una operación, para `osirc plan`: `línea 12`, con el fichero delante si no es el del programa. Nada si no se sabe.
+    pub fn sitio(&self, m: &Module, funcion: &str, span: Span) -> Option<String> {
+        if span == Span::default() {
+            return None;
+        }
+        let (file, Span { line, .. }) = Textos::sin_leer(self.programa, self.recetas).donde(m.library_functions.contains(funcion), span);
+        Some(if file == self.programa { format!("línea {line}") } else { format!("{file}, línea {line}") })
+    }
 }
 
 /// `fichero:línea:columna: error [E104] función: mensaje — qué hacer (otros sitios)`.

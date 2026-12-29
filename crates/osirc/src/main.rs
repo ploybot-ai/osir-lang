@@ -20,6 +20,7 @@ mod observa;
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 mod optimizar;
 mod paquete;
+mod partes;
 mod sin_c;
 mod tiempos;
 mod tune;
@@ -54,7 +55,7 @@ use tiempos::Tiempos;
 /// compilador y nunca debe llegar al backend.
 /// `osirc build-exe` (spec/io.md §1): el `main` del módulo se llama `osir_main` en el
 /// objeto y el `main` de C de `runtime/osir_io.c` le pasa los argumentos.
-fn build_exe(module: &osir_core::Module, ll: &str, exe_out: &str, observe: bool, otra: Option<&str>, lineas: Option<&lineas::Lineas>, cuentas: Option<&cuentas::Cuentas>) -> Result<process::ExitStatus, String> {
+fn build_exe(module: &osir_core::Module, ll: &str, exe_out: &str, observe: bool, otra: Option<&str>, lineas: Option<&lineas::Lineas>, cuentas: Option<&cuentas::Cuentas>, trozos: Option<usize>) -> Result<process::ExitStatus, String> {
     use osir_core::TypeExpr;
     let u8w = TypeExpr::Int { signed: false, width: osir_core::IntWidth::W8, sem: osir_core::IntSem::Wrap };
     let u32w = TypeExpr::Int { signed: false, width: osir_core::IntWidth::W32, sem: osir_core::IntSem::Wrap };
@@ -74,12 +75,29 @@ fn build_exe(module: &osir_core::Module, ll: &str, exe_out: &str, observe: bool,
     let own = sin_c::basic_io(&ll);
     let needs_io = own.is_none();
     let ll = own.unwrap_or(ll);
+    // Las líneas alargan el texto, y con ellas el código tiene que salir igual.
+    let reparto = partes::reparte(&ll, trozos, true);
     let ll = lineas.map(|l| l.anotar(&ll, &[("osir_main", "main")])).unwrap_or(ll);
     let ll_tmp = format!("{exe_out}.tmp.ll");
     let write = |p: &str, s: &str| fs::write(p, s).map_err(|e| format!("error writing {p}: {e}"));
-    write(&ll_tmp, &ll)?;
+    let objetos = match &reparto {
+        Some(r) => match partes::compila(&r.textos(&ll), &[&cache::exe_flags()[..], &["-pthread"]].concat(), exe_out) {
+            Ok(Ok(o)) => Some(o),
+            Ok(Err(fin)) => return Ok(fin),
+            Err(e) => return Err(format!("error compiling {exe_out} in parts: {e}")),
+        },
+        None => None,
+    };
     let mut clang = process::Command::new("clang");
-    clang.args(cache::exe_flags()).args(tune::linker_arch_flag()).args(["-pthread", &ll_tmp, "-o", exe_out]).args(otra);
+    clang.args(cache::exe_flags()).args(tune::linker_arch_flag()).arg("-pthread");
+    match &objetos {
+        Some(o) => clang.args(&o.0),
+        None => {
+            write(&ll_tmp, &ll)?;
+            clang.arg(&ll_tmp)
+        }
+    };
+    clang.args(["-o", exe_out]).args(otra);
     // El objeto que sale de optimizar al enlazar se borra solo, salvo que se diga dónde dejarlo.
     let lto_tmp = format!("{exe_out}.tmp.lto");
     let guarda = lineas.is_some() && cfg!(target_os = "macos");
@@ -408,7 +426,7 @@ fn run() {
         PlanOptions::baseline_ablation()
     } else {
         let Some(base) = PlanOptions::for_target(target_arg) else {
-            eprintln!("unknown target '{target_arg}' (expected cpu|wasm32|metal|ptx|wgsl|spirv|auto)");
+            eprintln!("unknown target '{target_arg}' (expected cpu|wasm32|metal|ptx|wgsl|spirv|hip|auto)");
             tiempos.salir(2);
         };
         PlanOptions {
@@ -514,6 +532,7 @@ fn run() {
             contract,
             use_mma: flags.contains_key("--mma"),
             lora_rank,
+            simplify: flags.contains_key("--simplify"),
         };
         let hint = std::path::Path::new(input_path)
             .file_stem()
@@ -527,6 +546,9 @@ fn run() {
                 eprintln!("{e}");
                 tiempos.salir(1);
             });
+        if let Some(s) = &imported.simplified {
+            eprintln!("{s}");
+        }
         if let Some(path) = flags.get("--weights") {
             let Some(w) = &imported.weights else {
                 eprintln!("--weights: este modelo se importa sin sus pesos");
@@ -686,6 +708,11 @@ fn run() {
             (s.apply(&module), s.options(plan_opts), Some(mark), s.cpu_profile.as_ref().and_then(|n| profiles.remove(n)))
         }
     };
+
+    let trozos = partes::opcion(flags.get("--parts").copied()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        tiempos.salir(2);
+    });
 
     // Plan, bindings y código nativo deben elegir la misma ABI sobre el mismo IR.
     // `plan --config` prepara cada escenario con sus propias opciones.
@@ -1104,6 +1131,7 @@ fn run() {
                 print!("{}", runtime_table_text(&module, &plan));
             }
             print!("{}", variant_text(&module, &plan));
+            print!("{}", osir_llvm::mma_metal_text(&module, |f, at| fuentes.sitio(&module, f, at)));
             print!("{}", osir_llvm::mma_text(&module));
         }
         "emit-llvm" => {
@@ -1201,9 +1229,10 @@ fn run() {
                         print!("{src}");
                     }
                 }
-                GpuBackend::CudaPtx => {
+                GpuBackend::CudaPtx | GpuBackend::Hip => {
+                    let baja = || if backend == GpuBackend::Hip { osir_llvm::emit_hip_gpu_kernels(&res.module, &plan) } else { emit_cuda_gpu_kernels(&res.module, &plan) };
                     let src = tiempos
-                        .medir("bajar a CUDA", || emit_cuda_gpu_kernels(&res.module, &plan).map(|(s, _)| s))
+                        .medir(if backend == GpuBackend::Hip { "bajar a HIP" } else { "bajar a CUDA" }, || baja().map(|(s, _)| s))
                         .unwrap_or_else(|_| fail());
                     if let Some(path) = out_path {
                         fs::write(&path, src).unwrap_or_else(|e| {
@@ -1265,7 +1294,7 @@ fn run() {
             });
             let observe = flags.contains_key("--observe");
             let ll = if observe { optimizar::observar::instrument(&module, &plan, &ll) } else { ll };
-            let status = tiempos.medir("clang", || build_exe(&module, &ll, &exe_out, observe, otra.as_deref(), lineas.as_ref(), cuentas.borrow().as_ref())).unwrap_or_else(|e| {
+            let status = tiempos.medir("clang", || build_exe(&module, &ll, &exe_out, observe, otra.as_deref(), lineas.as_ref(), cuentas.borrow().as_ref(), trozos)).unwrap_or_else(|e| {
                 eprintln!("{e}");
                 tiempos.salir(1);
             });
@@ -1328,32 +1357,51 @@ fn run() {
             // Con líneas o cuentas no se usa la caché: el objeto lleva rutas o avisos de conteo.
             let status = if let Some(dir) = cache::directory(&flags).filter(|_| !observe && lineas.is_none() && otra.is_none() && cuentas_ref.is_none()) {
                 tiempos.medir("clang", || {
-                    cache::build(&dir, &flags, &print_module(&module), &ll, lib, dynamic, needs_rt)
+                    cache::build(&dir, &flags, &print_module(&module), &ll, lib, dynamic, needs_rt, trozos)
                 })
             } else {
                 let ll_tmp = format!("{lib_out}.tmp.ll");
                 let anotado = lineas.as_ref().map(|l| l.anotar(&ll, &[]));
-                fs::write(&ll_tmp, anotado.as_ref().unwrap_or(&ll)).unwrap_or_else(|e| {
-                    eprintln!("error writing temp LLVM IR {ll_tmp}: {e}");
-                    tiempos.salir(1);
+                let reparto = partes::reparte(&ll, trozos, false);
+                let objetos = reparto.map(|r| {
+                    let textos = r.textos(anotado.as_ref().unwrap_or(&ll));
+                    match tiempos.medir("clang", || partes::compila(&textos, &cache::compile_flags(), &lib_out)) {
+                        Ok(Ok(o)) => o,
+                        Ok(Err(fin)) => {
+                            eprintln!("clang failed with status {fin}");
+                            tiempos.salir(1);
+                        }
+                        Err(e) => {
+                            eprintln!("error compiling {lib_out} in parts: {e}");
+                            tiempos.salir(1);
+                        }
+                    }
                 });
+                if objetos.is_none() {
+                    fs::write(&ll_tmp, anotado.as_ref().unwrap_or(&ll)).unwrap_or_else(|e| {
+                        eprintln!("error writing temp LLVM IR {ll_tmp}: {e}");
+                        tiempos.salir(1);
+                    });
+                }
                 // Las líneas se recogen del objeto, así que tiene que seguir ahí después de enlazar.
                 let obj_tmp = format!("{lib_out}.tmp.o");
-                let entrada = if lineas.is_some() {
+                let entrada = if let Some(o) = &objetos {
+                    o.0.clone()
+                } else if lineas.is_some() {
                     let hecho = process::Command::new("clang").args(cache::compile_flags()).args([&ll_tmp, "-o", &obj_tmp]).status();
                     if !hecho.is_ok_and(|s| s.success()) {
                         eprintln!("clang no pudo compilar {ll_tmp}");
                         tiempos.salir(1);
                     }
-                    &obj_tmp
+                    vec![obj_tmp.clone().into()]
                 } else {
-                    &ll_tmp
+                    vec![ll_tmp.clone().into()]
                 };
                 let mut clang = process::Command::new("clang");
                 // El IR lleva el triple del destino; clang avisaba de que lo cambia por el
                 // suyo en cada biblioteca.
                 clang.args(["-shared", "-O3", "-fPIC"]).args(tune::arch_flags());
-                clang.args(["-Wno-override-module", entrada, "-o", &lib_out]).args(&otra);
+                clang.arg("-Wno-override-module").args(entrada).args(["-o", &lib_out]).args(&otra);
                 // Con hilos el IR llama al pool de `runtime/osir_rt.c`: hay que enlazarlo en
                 // la propia biblioteca o el enlazador no encuentra `osir_rt_par_for_parts`.
                 // Las funciones `foreign "C"` las aporta el programa que carga la biblioteca;

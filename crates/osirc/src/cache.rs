@@ -1,4 +1,5 @@
 //! Caché local de objetos de build-lib. El enlace se repite para cada ruta de salida.
+use crate::partes;
 use crate::tune::{RUNTIME, arch_flags};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -341,33 +342,22 @@ pub fn build(
     lib: &Path,
     dynamic: bool,
     threaded: bool,
+    trozos: Option<usize>,
 ) -> io::Result<ExitStatus> {
     fs::create_dir_all(dir)?;
     let base = toolchain(dir, threaded, dynamic)?;
-    let mut hash = base.clone();
-    field(&mut hash, ir);
-    for (&name, &value) in flags {
-        // Ni el directorio ni los avisos cambian la biblioteca. Los datos de calidad
-        // solo eligen entre variantes, y el IR ya es el de la elegida.
-        if matches!(name, "--cache-dir" | "--advice" | "--samples") {
-            continue;
+    // Un trozo sale solo de su texto: los que no han cambiado no se vuelven a compilar.
+    let modulo = match partes::reparte(ll, trozos, false) {
+        Some(r) => {
+            let textos = r.textos(ll);
+            partes::a_la_vez(&partes::por_tamano(&textos), |i| object(dir, base.clone(), "ir", &textos[i], threaded, &[]))?
         }
-        field(&mut hash, name);
-        field(&mut hash, value);
-        if matches!(name, "--cpu-profile" | "--dot-relu-profile") {
-            field(&mut hash, fs::read(value).unwrap_or_default());
-        }
-        if name == "--gpu-profile" {
-            for path in value.split(',') {
-                field(&mut hash, fs::read(path).unwrap_or_default());
-            }
-        }
-    }
-    let module = object(dir, hash, "ir", ll, threaded, &[])?;
+        None => vec![entero(dir, base.clone(), flags, ir, ll, threaded)?],
+    };
     let mut link = Command::new("clang");
     link.args(["-shared", "-O3"])
         .args(arch_flags())
-        .arg(module)
+        .args(modulo)
         .arg("-o")
         .arg(lib);
     if dynamic {
@@ -382,6 +372,28 @@ pub fn build(
         link.arg("-pthread").arg(object(dir, base, "c", io_runtime(ll), true, &[])?);
     }
     link_library(&mut link, ll, Some(dir))
+}
+
+fn entero(dir: &Path, mut hash: Sha256, flags: &Flags, ir: &str, ll: &str, threaded: bool) -> io::Result<PathBuf> {
+    field(&mut hash, ir);
+    for (&name, &value) in flags {
+        // Ni el directorio ni los avisos cambian la biblioteca. Los datos de calidad
+        // solo eligen entre variantes, y el IR ya es el de la elegida.
+        if matches!(name, "--cache-dir" | "--advice" | "--samples" | "--parts") {
+            continue;
+        }
+        field(&mut hash, name);
+        field(&mut hash, value);
+        if matches!(name, "--cpu-profile" | "--dot-relu-profile") {
+            field(&mut hash, fs::read(value).unwrap_or_default());
+        }
+        if name == "--gpu-profile" {
+            for path in value.split(',') {
+                field(&mut hash, fs::read(path).unwrap_or_default());
+            }
+        }
+    }
+    object(dir, hash, "ir", ll, threaded, &[])
 }
 
 // Runtime de dispositivos (producto escalar, ReLU y bucles con `--target=auto`): C y,

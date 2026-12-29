@@ -17,7 +17,7 @@ use std::path::Path;
 /// Con qué se compila el programa, que lo sabe quien usa el editor.
 #[derive(Clone, PartialEq)]
 pub struct Ajustes {
-    /// Como `--target` en `osirc verify`: `cpu`, `metal`, `cuda`, `wgsl`, `spirv` o `auto`.
+    /// Como `--target` en `osirc verify`: `cpu`, `metal`, `cuda`, `wgsl`, `spirv`, `hip` o `auto`.
     pub destino: String,
     pub recetas: Vec<String>,
     pub consejos: bool,

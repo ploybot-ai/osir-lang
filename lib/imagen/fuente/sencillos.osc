@@ -1,0 +1,236 @@
+// ----- BMP -----
+
+fn im_bmp_mide(x: [u8]) -> u64, u64 {
+  viejo = im_le4(x, 14) == 12
+  w = viejo ? im_le2(x, 18) : im_le4(x, 18)
+  h = viejo ? im_le2(x, 20) : im_le4(x, 22)
+  // Un alto negativo dice que la primera fila es la de arriba.
+  h = !viejo && h >= 0x80000000 ? 0x100000000 - h : h
+  return h, w
+}
+
+// Lo que hay en `v` bajo una máscara, de 0 a 255.
+fn im_bajo(v, m) -> u8 {
+  s = ctz(m | 1 << 63)
+  t = m >> s
+  return m == 0 ? u8(0) : u8(((v & m) >> s) * 255 / t)
+}
+
+// Los índices de una imagen comprimida en rachas, con la primera fila abajo.
+fn im_bmp_rachas(x: [u8], p0, cuatro: bool, h, w, ind: mut [u8]) -> bool {
+  p = p0
+  i = 0
+  j = 0
+  fin = false
+  while !fin && p + 1 < len(x) {
+    a = im_u8(x, p)
+    b = im_u8(x, p + 1)
+    p += 2
+    if a > 0 {
+      for k in 0..a {
+        v = cuatro ? (k & 1 == 0 ? b >> 4 : b & 15) : b
+        if i < h && j + k < w { ind[i * w + j + k] = u8(v) }
+      }
+      j += a
+    } else if b == 0 {
+      i += 1
+      j = 0
+    } else if b == 1 {
+      fin = true
+    } else if b == 2 {
+      j += im_u8(x, p)
+      i += im_u8(x, p + 1)
+      p += 2
+    } else {
+      for k in 0..b {
+        c = im_u8(x, p + (cuatro ? k >> 1 : k))
+        v = cuatro ? (k & 1 == 0 ? c >> 4 : c & 15) : c
+        if i < h && j + k < w { ind[i * w + j + k] = u8(v) }
+      }
+      j += b
+      // Lo que ocupa va de dos en dos bytes.
+      p += ((cuatro ? b + 1 >> 1 : b) + 1) >> 1 << 1
+    }
+  }
+  return fin || i + 1 >= h
+}
+
+fn im_bmp(x: [u8], h, w, y: mut [u8]) -> bool {
+  datos = im_le4(x, 10)
+  cab = im_le4(x, 14)
+  viejo = cab == 12
+  arriba = !viejo && im_le4(x, 22) >= 0x80000000
+  bits = viejo ? im_le2(x, 24) : im_le2(x, 28)
+  modo = viejo ? 0 : im_le4(x, 30)
+  masc = modo == 3 || modo == 6
+  col = 14 + cab + (masc && cab == 40 ? (modo == 3 ? 12 : 16) : 0)
+  paso = viejo ? 3 : 4
+  dicen = viejo ? 0 : im_le4(x, 46)
+  ncol = bits > 8 ? 0 : dicen == 0 || dicen > 256 ? 1 << (bits & 15) : dicen
+  mr = masc ? im_le4(x, 54) : bits == 16 ? 0x7c00 : 0xff0000
+  mg = masc ? im_le4(x, 58) : bits == 16 ? 0x3e0 : 0xff00
+  mb = masc ? im_le4(x, 62) : bits == 16 ? 0x1f : 0xff
+  fila = (w * bits + 31 >> 5) * 4
+  rachas = modo == 1 && bits == 8 || modo == 2 && bits == 4
+  crudo = modo == 0 || masc && (bits == 16 || bits == 32)
+  sabe = bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || bits == 24 || bits == 32
+  ok = sabe && (crudo && datos + fila * h <= len(x) || rachas) && datos < len(x) && (cab == 12 || cab >= 40)
+  ind = new [u8; ok && rachas ? h * w : 1]
+  if ok && rachas { ok = im_bmp_rachas(x, datos, bits == 4, h, w, ind) }
+  if ok {
+    for i in 0..h {
+      o = y[i * w * 3..+w * 3]
+      r = arriba ? i : h - 1 - i
+      if bits <= 8 {
+        for j in 0..w {
+          v = 0
+          if rachas { v = u64(ind[r * w + j]) } else {
+            b = j * bits
+            v = u64(x[datos + r * fila + (b >> 3)]) >> 8 - bits - (b & 7) & (1 << bits) - 1
+          }
+          c = v < ncol ? col + v * paso : len(x)
+          o[j * 3] = u8(im_u8(x, c + 2))
+          o[j * 3 + 1] = u8(im_u8(x, c + 1))
+          o[j * 3 + 2] = u8(im_u8(x, c))
+        }
+      } else if bits == 24 || bits == 32 && !masc {
+        n = bits >> 3
+        a = x[datos + r * fila..+w * n]
+        for j in 0..w {
+          o[j * 3] = a[j * n + 2]
+          o[j * 3 + 1] = a[j * n + 1]
+          o[j * 3 + 2] = a[j * n]
+        }
+      } else {
+        for j in 0..w {
+          p = datos + r * fila + j * (bits >> 3)
+          v = bits == 16 ? im_le2(x, p) : im_le4(x, p)
+          o[j * 3] = im_bajo(v, mr)
+          o[j * 3 + 1] = im_bajo(v, mg)
+          o[j * 3 + 2] = im_bajo(v, mb)
+        }
+      }
+    }
+  }
+  return ok
+}
+
+// ----- PNM -----
+
+fn im_blanco(c) -> bool inline { return c == 32 || c >= 9 && c <= 13 }
+
+// El número que viene desde p, saltando blancos y comentarios, y dónde acaba. Sin número, `ok` es falso.
+fn im_cifras(x: [u8], p0) -> u64, u64, bool {
+  p = p0
+  com = false
+  while p < len(x) && (com || im_blanco(u64(x[p])) || x[p] == 35) {
+    c = u64(x[p])
+    com = com ? c != 10 && c != 13 : c == 35
+    p += 1
+  }
+  a = p
+  v = 0
+  while p < len(x) && x[p] >= 48 && x[p] <= 57 && v < 0x100000000 {
+    v = v * 10 + u64(x[p]) - 48
+    p += 1
+  }
+  return v, p, p > a && v < 0x100000000
+}
+
+// De un PAM (P7): el valor de la línea que empieza por esas dos letras.
+fn im_pam(x: [u8], a, b) -> u64 {
+  p = 3
+  v = 0
+  sigue = true
+  while sigue && p < len(x) {
+    u = im_u8(x, p)
+    if u == a && im_u8(x, p + 1) == b {
+      while p < len(x) && x[p] > 32 { p += 1 }
+      v, p, _ = im_cifras(x, p)
+      sigue = false
+    } else {
+      // ENDHDR acaba la cabecera.
+      sigue = !(u == 69 && im_u8(x, p + 1) == 78)
+      while p < len(x) && x[p] != 10 { p += 1 }
+      p += 1
+    }
+  }
+  return v
+}
+
+fn im_pnm_mide(x: [u8]) -> u64, u64 {
+  w, p, a = im_cifras(x, 2)
+  h, p, b = im_cifras(x, p)
+  if im_u8(x, 1) == 55 {
+    w = im_pam(x, 87, 73)
+    h = im_pam(x, 72, 69)
+  } else if !(a && b) { h = 0 }
+  return h, w
+}
+
+fn im_pnm(x: [u8], h, w, y: mut [u8]) -> bool {
+  t = im_u8(x, 1) - 48
+  _a, p, _b = im_cifras(x, 2)
+  _a, p, _b = im_cifras(x, p)
+  max = 1
+  ok = true
+  c = t == 3 || t == 6 ? 3 : 1
+  if t == 7 {
+    c = im_pam(x, 68, 69)
+    max = im_pam(x, 77, 65)
+    // Los datos van detrás de la línea ENDHDR.
+    p = 3
+    while p + 7 < len(x) && !(im_be4(x, p) == 0x454e4448 && im_be2(x, p + 4) == 0x4452 && x[p + 6] == 10) { p += 1 }
+    p += 6
+  } else if t != 1 && t != 4 { max, p, ok = im_cifras(x, p) }
+  texto = t < 4
+  ancho = max > 255 ? 2 : 1
+  ok = ok && max > 0 && max < 65536 && c > 0 && c < 5
+  fila = t == 4 ? w + 7 >> 3 : w * c * ancho
+  // Detrás de la cabecera va un solo blanco.
+  if !texto { p += 1 }
+  ok = ok && (texto || p + fila * h <= len(x))
+  dos = max * 2
+  for i in 0..h {
+    if ok && t == 4 {
+      o = y[i * w * 3..+w * 3]
+      for j in 0..w {
+        v = x[p + i * fila + (j >> 3)] >> u8(7 - (j & 7)) & 1 == 0 ? u8(255) : u8(0)
+        o[j * 3] = v
+        o[j * 3 + 1] = v
+        o[j * 3 + 2] = v
+      }
+    } else if ok && t == 6 && max == 255 {
+      im_copia(x[p + i * fila..+fila], y[i * fila..+fila])
+    } else if ok {
+      o = y[i * w * 3..+w * 3]
+      for j in 0..w {
+        for k in 0..c {
+          v = 0
+          if t == 1 {
+            // Las cifras de un P1 pueden ir pegadas.
+            while p < len(x) && !(x[p] == 48 || x[p] == 49) { p += 1 }
+            ok = ok && p < len(x)
+            v = im_u8(x, p) == 48 ? 1 : 0
+            p += 1
+          } else if texto {
+            v, p, bien = im_cifras(x, p)
+            ok = ok && bien
+          } else {
+            q = p + i * fila + (j * c + k) * ancho
+            v = ancho == 2 ? im_be2(x, q) : u64(x[q])
+          }
+          v = min((v * 510 + max) / dos, 255)
+          if c < 3 {
+            if k == 0 {
+              o[j * 3] = u8(v)
+              o[j * 3 + 1] = u8(v)
+              o[j * 3 + 2] = u8(v)
+            }
+          } else if k < 3 { o[j * 3 + k] = u8(v) }
+        }
+      }
+    }
+  }
+  return ok
+}

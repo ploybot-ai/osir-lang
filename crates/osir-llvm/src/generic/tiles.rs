@@ -186,8 +186,13 @@ impl Em<'_> {
         let width = width?;
         // Con grupos se calcula dónde cae la última columna, y no puede desbordar.
         let widths = if groups { MIN_LANES..=1 << 31 } else { MIN_WIDTH..=u64::MAX };
-        if !split || ((!folds || groups) && !matches!(&width, Expr::Lit(Literal::UInt(c), _) if widths.contains(c))) {
+        if !split {
             return None;
+        }
+        match &width {
+            Expr::Lit(Literal::UInt(c), _) if widths.contains(c) => {}
+            Expr::Var(_) if !groups => {}
+            _ => return None,
         }
         // Lecturas `s[e]`: dentro si el final del bucle lo está.
         let mut pairs = Vec::new();
@@ -211,29 +216,67 @@ impl Em<'_> {
     }
 
     /// El bucle `[lo, hi)` por filas. `lo` puede caer a mitad de una fila: esa parte la
-    /// hace el bucle de siempre.
+    /// hace el bucle de siempre. Con ancho dinámico, si `c < MIN_WIDTH` (incluido `c == 0`),
+    /// corre el bucle sin partir.
     pub(super) fn gen_tiled(&mut self, b: &mut Body, lp: &LoopParts, (lo, hi): (&str, &str), t: &Tile, input: Option<&Rc<SliceV>>, out: &Rc<SliceV>) -> LResult<()> {
         if t.folds {
             return self.gen_tiled_folds(b, lp, (lo, hi), t, input, out);
         }
-        let Expr::Lit(Literal::UInt(c), _) = t.width else { return Err(self.err("row width must be a literal")) };
+        let lit_c = match t.width {
+            Expr::Lit(Literal::UInt(c), _) => Some(c),
+            _ => None,
+        };
+        let c_reg = self.index_reg(b, &t.width)?;
+        let k = self.id();
+        let (l_start, l_plain, l_rows, l_done) = (format!("tstart{k}"), format!("tplain{k}"), format!("trows{k}"), format!("tdone{k}"));
+        if lit_c.is_none() {
+            let wide = format!("%twide{k}");
+            emit(b, format!("{wide} = icmp uge i64 {c_reg}, {MIN_WIDTH}"));
+            emit(b, format!("br i1 {wide}, label %{l_start}, label %{l_plain}"));
+            block(b, &l_plain);
+            self.whole = true;
+            let plain = self.gen_slice_loop_g(b, lp, Some(lo), Some(hi), None, None);
+            self.whole = false;
+            plain?;
+            emit(b, format!("br label %{l_done}"));
+            block(b, &l_start);
+        }
         let mut from = lo.to_string();
         if lo != "0" {
             self.decl("declare i64 @llvm.umin.i64(i64, i64)".into());
-            let [up, q, r, e] = ["tup", "tq", "tr", "thead"].map(|n| self.tmp(n));
-            emit(b, format!("{up} = add i64 {lo}, {}", c - 1));
-            emit(b, format!("{q} = udiv i64 {up}, {c}"));
-            emit(b, format!("{r} = mul i64 {q}, {c}"));
-            emit(b, format!("{e} = call i64 @llvm.umin.i64(i64 {r}, i64 {hi})"));
-            self.whole = true;
-            let head = self.gen_slice_loop_g(b, lp, Some(lo), Some(&e), None, None);
-            self.whole = false;
-            head?;
-            from = e;
+            if let Some(c) = lit_c {
+                let [up, q, r, e] = ["tup", "tq", "tr", "thead"].map(|n| self.tmp(n));
+                emit(b, format!("{up} = add i64 {lo}, {}", c - 1));
+                emit(b, format!("{q} = udiv i64 {up}, {c}"));
+                emit(b, format!("{r} = mul i64 {q}, {c}"));
+                emit(b, format!("{e} = call i64 @llvm.umin.i64(i64 {r}, i64 {hi})"));
+                self.whole = true;
+                let head = self.gen_slice_loop_g(b, lp, Some(lo), Some(&e), None, None);
+                self.whole = false;
+                head?;
+                from = e;
+            } else {
+                // Sin desbordamiento para cualquier `lo <= hi` y `c >= MIN_WIDTH`.
+                let [has, c0, rem, zero, step, avail, hlen, e] = ["thas", "tc0", "trem", "tz", "tstep", "tavail", "thlen", "thead"].map(|n| self.tmp(n));
+                let l_head = format!("thead{k}");
+                emit(b, format!("{has} = icmp ult i64 {lo}, {hi}"));
+                emit(b, format!("br i1 {has}, label %{l_head}, label %{l_done}"));
+                block(b, &l_head);
+                emit(b, format!("{c0} = urem i64 {lo}, {c_reg}"));
+                emit(b, format!("{rem} = sub nuw i64 {c_reg}, {c0}"));
+                emit(b, format!("{zero} = icmp eq i64 {c0}, 0"));
+                emit(b, format!("{step} = select i1 {zero}, i64 0, i64 {rem}"));
+                emit(b, format!("{avail} = sub nuw i64 {hi}, {lo}"));
+                emit(b, format!("{hlen} = call i64 @llvm.umin.i64(i64 {step}, i64 {avail})"));
+                emit(b, format!("{e} = add nuw i64 {lo}, {hlen}"));
+                self.whole = true;
+                let head = self.gen_slice_loop_g(b, lp, Some(lo), Some(&e), None, None);
+                self.whole = false;
+                head?;
+                from = e;
+            }
         }
-        let k = self.id();
         let [some, q0, q1, end] = ["some", "q0", "q1", "end"].map(|n| format!("%t{n}{k}"));
-        let (l_rows, l_done) = (format!("trows{k}"), format!("tdone{k}"));
         emit(b, format!("{some} = icmp ult i64 {from}, {hi}"));
         emit(b, format!("br i1 {some}, label %{l_rows}, label %{l_done}"));
         block(b, &l_rows);
@@ -243,14 +286,16 @@ impl Em<'_> {
             emit(b, format!("{ok} = icmp ule i64 {hi}, {}", sv.len));
             self.trap_unless(b, &ok);
         }
-        emit(b, format!("{q0} = udiv i64 {from}, {c}"));
-        emit(b, format!("{q1} = udiv i64 {hi}, {c}"));
-        emit(b, format!("{end} = mul nuw i64 {q1}, {c}"));
-        let ahead = self.rows_ahead(b, lp, t, &q1);
+        emit(b, format!("{q0} = udiv i64 {from}, {c_reg}"));
+        emit(b, format!("{q1} = udiv i64 {hi}, {c_reg}"));
+        emit(b, format!("{end} = mul nuw i64 {q1}, {c_reg}"));
+        let ahead = lit_c.map(|_| self.rows_ahead(b, lp, t, &q1));
         let f = self.loop_begin(b, &q0, &q1, "i64", false, &[], &[], lp.body);
         let row = f.iv.clone();
-        self.ask_ahead(b, t, &ahead, &row, c)?;
-        self.gen_tile_row(b, lp, t, &row, ("0", &c.to_string()), input, out)?;
+        if let (Some(c), Some(ahead)) = (lit_c, ahead.as_ref()) {
+            self.ask_ahead(b, t, ahead, &row, c)?;
+        }
+        self.gen_tile_row(b, lp, t, &row, ("0", &c_reg), input, out)?;
         self.loop_end(b, f, &[]);
         // Fila final incompleta.
         let (l_tail, rest, any) = (format!("ttail{k}"), format!("%trest{k}"), format!("%tany{k}"));
@@ -418,5 +463,36 @@ impl Em<'_> {
         }
         b.pending.retain(|(_, _, r)| *r != lp.body);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dynamic_width_tiles_hoist_row_bounds_and_keep_small_fallback() {
+        let src = r#"module t v1
+fn f<R0,R1,RY>(
+    x: slice<R0,shr,f32<ieee754>>, b: slice<R1,shr,f32<ieee754>>,
+    y: slice<RY,mut,f32<ieee754>>, w: u64<wrap>, c: u64<wrap>, sy: st<RY>
+) -> (sy1: st<RY>) where disjoint(R0,RY), disjoint(R1,RY) {
+    %s = par_for<RY>(out = (y,sy)) |%e| {
+        %i = u64.div<wrap>(%e,c)
+        %f = u64.mul<wrap>(%i,c)
+        %j = u64.sub<wrap>(%e,%f)
+        %row = u64.div<wrap>(%i,w)
+        %base = u64.mul<wrap>(%row,c)
+        %idx = u64.add<wrap>(%base,%j)
+        %r = f32.add<ieee754>(x[%idx],b[%j])
+        yield %r
+    }
+    return (%s)
+}
+"#;
+        let m = osir_core::parser::parse_module(src).unwrap();
+        let plan = osir_plan::plan_module(&m, osir_plan::PlanOptions::default());
+        let ll = crate::emit_llvm_ir(&m, &plan).unwrap();
+        assert!(ll.contains("icmp uge i64 %c, 16"), "debe guardar ancho dinámico >= 16:\n{ll}");
+        assert!(ll.contains("tplain"), "debe conservar el bucle general para c < 16 (y c == 0)");
+        assert!(ll.contains("trows"), "debe bajar a bucle por filas con ancho dinámico");
     }
 }

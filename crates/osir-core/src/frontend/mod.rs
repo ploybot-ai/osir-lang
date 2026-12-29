@@ -43,24 +43,29 @@ pub struct Imported {
     pub notes: Vec<String>,
     /// Los pesos que se quedaron como parámetros, en formato safetensors.
     pub weights: Option<Vec<u8>>,
+    /// Lo que se ha quitado con [`EmitOptions::simplify`].
+    pub simplified: Option<String>,
 }
 
 /// Como [`import_model_bytes`], y además grafos ONNX que solo se pueden convertir con las formas
 /// fijas. `shapes` (`x:1x3x224x224,lote:1`) da las que el fichero deja abiertas; si se da, el grafo
 /// va directamente por ese camino.
 pub fn import_model(name_hint: &str, bytes: &[u8], opts: &EmitOptions, shapes: Option<&str>) -> Result<Imported, String> {
+    if opts.simplify && shapes.is_none() {
+        return Err("--simplify solo vale para un ONNX con las formas fijas: dalas con --shapes (`--shapes=auto` usa las del fichero)".into());
+    }
     let fixed = || -> Result<Imported, String> {
         let shapes = onnx_ops::lee_formas(shapes.unwrap_or_default())?;
         let name = opts.module_name.as_deref().map_or_else(|| format!("model.{}", emit::sanitize_ident(name_hint, "m_")), |s| emit::sanitize_ident(s, "m_"));
-        let r = onnx_ops::importa(bytes, &name, &opts.contract.osir_sem(), &shapes)?;
+        let r = onnx_ops::importa(bytes, &name, &opts.contract.osir_sem(), &shapes, opts.simplify)?;
         let module = crate::parser::parse_module(&r.fuente).map_err(|e| format!("ONNX: interno: el módulo generado no se lee: {e:?}\n{}", r.fuente))?;
-        Ok(Imported { module, notes: r.notas, weights: Some(onnx_ops::safetensors(&r.pesos)) })
+        Ok(Imported { module, notes: r.notas, weights: Some(onnx_ops::safetensors(&r.pesos)), simplified: r.simplificado })
     };
     if shapes.is_some() {
         return fixed();
     }
     match import_model_bytes(name_hint, bytes, opts) {
-        Ok((_, module)) => Ok(Imported { module, notes: vec![], weights: None }),
+        Ok((_, module)) => Ok(Imported { module, notes: vec![], weights: None, simplified: None }),
         Err(e) if bytes.starts_with(b"GGUF") || bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => Err(e),
         Err(_) => fixed(),
     }

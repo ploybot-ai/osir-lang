@@ -1,0 +1,2717 @@
+module osir.imagen.vp8 v1
+
+; Generado por scripts/genera_imagen.py a partir de fuente/vp8.osc: los cambios van allí.
+
+; ----- WebP: VP8, con pérdida (RFC 6386) -----
+;
+; El descodificador aritmético: dónde se sigue leyendo, los bits que vienen (arriba del todo), el intervalo y cuántos hay cogidos.
+fn im_vb<A>(x: slice<A, shr, u8<wrap>>, pr: u64<wrap>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>) -> (r0: u64<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>)
+{
+  hint.inline()
+  %_t1 = u64.lt(vn, 16:u64<wrap>)
+  (%v_1, %q_1, %n_1) = gamma(%_t1, then = {
+    %_t2 = call im_wb64<A>(x, vp)
+    %_t3 = u64.shr<wrap>(%_t2, vn)
+    %v = u64.or(vv, %_t3)
+    %_t5 = u64.sub<wrap>(63:u64<wrap>, vn)
+    %_t6 = u64.shr<wrap>(%_t5, 3:u64<wrap>)
+    %_t7 = u64.add<wrap>(vp, %_t6)
+    %_t8 = slice.len(x)
+    %_t9 = u64.sub<wrap>(%_t8, 8:u64<wrap>)
+    %q = u64.min(%_t7, %_t9)
+    %n = u64.or(vn, 56:u64<wrap>)
+    yield (%v, %q, %n)
+  }, else = {
+    yield (vv, vp, vn)
+  })
+  %_t12 = u64.sub<wrap>(vg, 1:u64<wrap>)
+  %_t13 = u64.mul<wrap>(%_t12, pr)
+  %_t14 = u64.shr<wrap>(%_t13, 8:u64<wrap>)
+  %s = u64.add<wrap>(1:u64<wrap>, %_t14)
+  %_t16 = u64.shr<wrap>(%v_1, 56:u64<wrap>)
+  %a = u64.ge(%_t16, %s)
+  %_t18 = u64.shl<wrap>(%s, 56:u64<wrap>)
+  %_t19 = u64.sub<wrap>(%v_1, %_t18)
+  %v_2 = select(%a, %_t19, %v_1)
+  %_t21 = u64.sub<wrap>(vg, %s)
+  %g = select(%a, %_t21, %s)
+  %_t23 = u64.clz(%g)
+  %k = u64.sub<wrap>(%_t23, 56:u64<wrap>)
+  %_t25 = select(%a, 1:u64<wrap>, 0:u64<wrap>)
+  %_t26 = u64.shl<wrap>(%v_2, %k)
+  %_t27 = u64.shl<wrap>(%g, %k)
+  %_t28 = u64.sub<wrap>(%n_1, %k)
+  return (%_t25, %q_1, %_t26, %_t27, %_t28)
+}
+
+; Un número de `n` bits, el alto primero.
+fn im_vlit<A>(x: slice<A, shr, u8<wrap>>, n: u64<wrap>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>) -> (r0: u64<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>)
+{
+  (%vp_1, %vv_1, %vg_1, %vn_1, %r) = theta_while(max = n, init = (vp, vv, vg, vn, 0:u64<wrap>)) |%k, (%vp_2, %vv_2, %vg_2, %vn_2, %r_1)| {
+    (%_t1, %_t2, %_t3, %_t4, %_t5) = call im_vb<A>(x, 128:u64<wrap>, %vp_2, %vv_2, %vg_2, %vn_2)
+    %_t6 = u64.shl<wrap>(%r_1, 1:u64<wrap>)
+    %r_2 = u64.or(%_t6, %_t1)
+    yield (continue = true, %_t2, %_t3, %_t4, %_t5, %r_2)
+  }
+  return (%r, %vp_1, %vv_1, %vg_1, %vn_1)
+}
+
+; Un número con signo detrás.
+fn im_vsig<A>(x: slice<A, shr, u8<wrap>>, n: u64<wrap>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>) -> (r0: i32<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>)
+{
+  (%_t1, %_t2, %_t3, %_t4, %_t5) = call im_vlit<A>(x, n, vp, vv, vg, vn)
+  (%_t6, %_t7, %_t8, %_t9, %_t10) = call im_vb<A>(x, 128:u64<wrap>, %_t2, %_t3, %_t4, %_t5)
+  %_t11 = u64.eq(%_t6, 1:u64<wrap>)
+  %_t12 = cast<i32<wrap>>(%_t1)
+  %_t13 = i32.sub<wrap>(0:i32<wrap>, %_t12)
+  %_t14 = cast<i32<wrap>>(%_t1)
+  %_t15 = select(%_t11, %_t13, %_t14)
+  return (%_t15, %_t7, %_t8, %_t9, %_t10)
+}
+
+; Lo mismo, si un bit dice que está; si no, cero.
+fn im_vopc<A>(x: slice<A, shr, u8<wrap>>, n: u64<wrap>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>) -> (r0: i32<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>)
+{
+  (%_t1, %_t2, %_t3, %_t4, %_t5) = call im_vb<A>(x, 128:u64<wrap>, vp, vv, vg, vn)
+  %_t6 = u64.eq(%_t1, 1:u64<wrap>)
+  (%vp_1, %vv_1, %vg_1, %vn_1, %r) = gamma(%_t6, then = {
+    (%_t7, %_t8, %_t9, %_t10, %_t11) = call im_vsig<A>(x, n, %_t2, %_t3, %_t4, %_t5)
+    yield (%_t8, %_t9, %_t10, %_t11, %_t7)
+  }, else = {
+    yield (%_t2, %_t3, %_t4, %_t5, 0:i32<wrap>)
+  })
+  return (%r, %vp_1, %vv_1, %vg_1, %vn_1)
+}
+
+; Los coeficientes de un bloque de 4x4 desde el `n0`, ya multiplicados por su paso. `ti` es dónde empiezan las probabilidades de su clase.
+; `k`: [0..17) la banda de cada posición, [17..33) su sitio y [33..56) las probabilidades de los valores grandes. Da en qué posición acaba.
+fn im_v8_coef<A, B, C, D>(x: slice<A, shr, u8<wrap>>, pc: slice<B, shr, u8<wrap>>, k: slice<C, shr, u8<wrap>>, ti: u64<wrap>, ctx: u64<wrap>, n0: u64<wrap>, dc: i32<wrap>, ac: i32<wrap>, co: slice<D, mut, i16<wrap>>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>, s_co: st<D>) -> (r0: u64<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>, s_co': st<D>)
+where disjoint(A, D), disjoint(B, D), disjoint(C, D), len(pc) == 1056, len(k) == 56
+{
+  %_t1 = u64.and(n0, 15:u64<wrap>)
+  %_t2 = cast<u64<wrap>>(k[%_t1])
+  %_t3 = u64.mul<wrap>(%_t2, 33:u64<wrap>)
+  %_t4 = u64.add<wrap>(ti, %_t3)
+  %_t5 = u64.mul<wrap>(ctx, 11:u64<wrap>)
+  %q = u64.add<wrap>(%_t4, %_t5)
+  (%vp_1, %vv_1, %vg_1, %vn_1, %s_co_1, %n, %q_1, %r, %sigue, %mira) = theta_while(max = 4611686018427387904:u64<wrap>, init = (vp, vv, vg, vn, s_co, n0, %q, 16:u64<wrap>, true, true)) |%k_1, (%vp_2, %vv_2, %vg_2, %vn_2, %s_co_2, %n_1, %q_2, %r_1, %sigue_1, %mira_1)| {
+    (%vp_13, %vv_13, %vg_13, %vn_13, %s_co_6, %n_4, %q_9, %r_4, %sigue_6, %mira_4) = gamma(%sigue_1, then = {
+      (%vp_3, %vv_3, %vg_3, %vn_3, %r_3, %sigue_3) = gamma(%mira_1, then = {
+        %_t7 = cast<u64<wrap>>(pc[%q_2])
+        (%_t8, %_t9, %_t10, %_t11, %_t12) = call im_vb<A>(x, %_t7, %vp_2, %vv_2, %vg_2, %vn_2)
+        %_t13 = u64.eq(%_t8, 0:u64<wrap>)
+        (%r_2, %sigue_2) = gamma(%_t13, then = {
+          yield (%n_1, false)
+        }, else = {
+          yield (%r_1, %sigue_1)
+        })
+        yield (%_t9, %_t10, %_t11, %_t12, %r_2, %sigue_2)
+      }, else = {
+        yield (%vp_2, %vv_2, %vg_2, %vn_2, %r_1, %sigue_1)
+      })
+      (%vp_12, %vv_12, %vg_12, %vn_12, %s_co_5, %n_3, %q_8, %sigue_5, %mira_3) = gamma(%sigue_3, then = {
+        %_t14 = u64.add<wrap>(%q_2, 1:u64<wrap>)
+        %_t15 = cast<u64<wrap>>(pc[%_t14])
+        (%_t16, %_t17, %_t18, %_t19, %_t20) = call im_vb<A>(x, %_t15, %vp_3, %vv_3, %vg_3, %vn_3)
+        %n_2 = u64.add<wrap>(%n_1, 1:u64<wrap>)
+        %_t22 = u64.eq(%_t16, 0:u64<wrap>)
+        (%vp_11, %vv_11, %vg_11, %vn_11, %s_co_4, %q_7, %mira_2, %b_7) = gamma(%_t22, then = {
+          %_t23 = u64.and(%n_2, 31:u64<wrap>)
+          %_t24 = cast<u64<wrap>>(k[%_t23])
+          %_t25 = u64.mul<wrap>(%_t24, 33:u64<wrap>)
+          %q_3 = u64.add<wrap>(ti, %_t25)
+          yield (%_t17, %_t18, %_t19, %_t20, %s_co_2, %q_3, false, %_t16)
+        }, else = {
+          %_t27 = u64.add<wrap>(%q_2, 2:u64<wrap>)
+          %_t28 = cast<u64<wrap>>(pc[%_t27])
+          (%_t29, %_t30, %_t31, %_t32, %_t33) = call im_vb<A>(x, %_t28, %_t17, %_t18, %_t19, %_t20)
+          %_t34 = u64.eq(%_t29, 1:u64<wrap>)
+          (%vp_10, %vv_10, %vg_10, %vn_10, %q_6, %b_6, %v_11) = gamma(%_t34, then = {
+            %_t35 = u64.add<wrap>(%q_2, 3:u64<wrap>)
+            %_t36 = cast<u64<wrap>>(pc[%_t35])
+            (%_t37, %_t38, %_t39, %_t40, %_t41) = call im_vb<A>(x, %_t36, %_t30, %_t31, %_t32, %_t33)
+            %_t42 = u64.eq(%_t37, 0:u64<wrap>)
+            (%vp_9, %vv_9, %vg_9, %vn_9, %b_5, %v_10) = gamma(%_t42, then = {
+              %_t43 = u64.add<wrap>(%q_2, 4:u64<wrap>)
+              %_t44 = cast<u64<wrap>>(pc[%_t43])
+              (%_t45, %_t46, %_t47, %_t48, %_t49) = call im_vb<A>(x, %_t44, %_t38, %_t39, %_t40, %_t41)
+              %_t50 = u64.eq(%_t45, 1:u64<wrap>)
+              (%vp_4, %vv_4, %vg_4, %vn_4, %b, %v_1) = gamma(%_t50, then = {
+                %_t51 = u64.add<wrap>(%q_2, 5:u64<wrap>)
+                %_t52 = cast<u64<wrap>>(pc[%_t51])
+                (%_t53, %_t54, %_t55, %_t56, %_t57) = call im_vb<A>(x, %_t52, %_t46, %_t47, %_t48, %_t49)
+                %v = u64.add<wrap>(3:u64<wrap>, %_t53)
+                yield (%_t54, %_t55, %_t56, %_t57, %_t53, %v)
+              }, else = {
+                yield (%_t46, %_t47, %_t48, %_t49, %_t45, 2:u64<wrap>)
+              })
+              yield (%vp_4, %vv_4, %vg_4, %vn_4, %b, %v_1)
+            }, else = {
+              %_t59 = u64.add<wrap>(%q_2, 6:u64<wrap>)
+              %_t60 = cast<u64<wrap>>(pc[%_t59])
+              (%_t61, %_t62, %_t63, %_t64, %_t65) = call im_vb<A>(x, %_t60, %_t38, %_t39, %_t40, %_t41)
+              %_t66 = u64.eq(%_t61, 0:u64<wrap>)
+              (%vp_8, %vv_8, %vg_8, %vn_8, %b_4, %v_9) = gamma(%_t66, then = {
+                %_t67 = u64.add<wrap>(%q_2, 7:u64<wrap>)
+                %_t68 = cast<u64<wrap>>(pc[%_t67])
+                (%_t69, %_t70, %_t71, %_t72, %_t73) = call im_vb<A>(x, %_t68, %_t62, %_t63, %_t64, %_t65)
+                %_t74 = u64.eq(%_t69, 0:u64<wrap>)
+                (%vp_5, %vv_5, %vg_5, %vn_5, %b_1, %v_4) = gamma(%_t74, then = {
+                  (%_t75, %_t76, %_t77, %_t78, %_t79) = call im_vb<A>(x, 159:u64<wrap>, %_t70, %_t71, %_t72, %_t73)
+                  %v_2 = u64.add<wrap>(5:u64<wrap>, %_t75)
+                  yield (%_t76, %_t77, %_t78, %_t79, %_t75, %v_2)
+                }, else = {
+                  (%_t81, %_t82, %_t83, %_t84, %_t85) = call im_vb<A>(x, 165:u64<wrap>, %_t70, %_t71, %_t72, %_t73)
+                  (%_t86, %_t87, %_t88, %_t89, %_t90) = call im_vb<A>(x, 145:u64<wrap>, %_t82, %_t83, %_t84, %_t85)
+                  %_t91 = u64.mul<wrap>(2:u64<wrap>, %_t81)
+                  %_t92 = u64.add<wrap>(7:u64<wrap>, %_t91)
+                  %v_3 = u64.add<wrap>(%_t92, %_t86)
+                  yield (%_t87, %_t88, %_t89, %_t90, %_t81, %v_3)
+                })
+                yield (%vp_5, %vv_5, %vg_5, %vn_5, %b_1, %v_4)
+              }, else = {
+                %_t94 = u64.add<wrap>(%q_2, 8:u64<wrap>)
+                %_t95 = cast<u64<wrap>>(pc[%_t94])
+                (%_t96, %_t97, %_t98, %_t99, %_t100) = call im_vb<A>(x, %_t95, %_t62, %_t63, %_t64, %_t65)
+                %_t101 = u64.add<wrap>(%q_2, 9:u64<wrap>)
+                %_t102 = u64.add<wrap>(%_t101, %_t96)
+                %_t103 = cast<u64<wrap>>(pc[%_t102])
+                (%_t104, %_t105, %_t106, %_t107, %_t108) = call im_vb<A>(x, %_t103, %_t97, %_t98, %_t99, %_t100)
+                %_t109 = u64.mul<wrap>(2:u64<wrap>, %_t96)
+                %cat = u64.add<wrap>(%_t109, %_t104)
+                %_t111 = u64.eq(%cat, 0:u64<wrap>)
+                %_t112 = u64.eq(%cat, 1:u64<wrap>)
+                %_t113 = u64.eq(%cat, 2:u64<wrap>)
+                %_t114 = select(%_t113, 40:u64<wrap>, 45:u64<wrap>)
+                %_t115 = select(%_t112, 36:u64<wrap>, %_t114)
+                %a = select(%_t111, 33:u64<wrap>, %_t115)
+                %_t117 = u64.eq(%cat, 3:u64<wrap>)
+                %_t118 = u64.add<wrap>(%cat, 3:u64<wrap>)
+                %_t119 = select(%_t117, 11:u64<wrap>, %_t118)
+                %_t120 = u64.add<wrap>(%a, %_t119)
+                %_t121 = u64.max(%a, %_t120)
+                %_t122 = u64.sub<wrap>(%_t121, %a)
+                (%vp_6, %vv_6, %vg_6, %vn_6, %b_2, %v_5) = theta_while(max = %_t122, init = (%_t105, %_t106, %_t107, %_t108, %_t96, 0:u64<wrap>)) |%k_2, (%vp_7, %vv_7, %vg_7, %vn_7, %b_3, %v_6)| {
+                  %i = u64.add<wrap>(%a, %k_2)
+                  %_t123 = cast<u64<wrap>>(k[%i])
+                  (%_t124, %_t125, %_t126, %_t127, %_t128) = call im_vb<A>(x, %_t123, %vp_7, %vv_7, %vg_7, %vn_7)
+                  %_t129 = u64.mul<wrap>(%v_6, 2:u64<wrap>)
+                  %v_7 = u64.add<wrap>(%_t129, %_t124)
+                  yield (continue = true, %_t125, %_t126, %_t127, %_t128, %_t124, %v_7)
+                }
+                %_t131 = u64.shl<wrap>(8:u64<wrap>, %cat)
+                %_t132 = u64.add<wrap>(3:u64<wrap>, %_t131)
+                %v_8 = u64.add<wrap>(%v_5, %_t132)
+                yield (%vp_6, %vv_6, %vg_6, %vn_6, %b_2, %v_8)
+              })
+              yield (%vp_8, %vv_8, %vg_8, %vn_8, %b_4, %v_9)
+            })
+            %_t134 = u64.and(%n_2, 31:u64<wrap>)
+            %_t135 = cast<u64<wrap>>(k[%_t134])
+            %_t136 = u64.mul<wrap>(%_t135, 33:u64<wrap>)
+            %_t137 = u64.add<wrap>(ti, %_t136)
+            %q_4 = u64.add<wrap>(%_t137, 22:u64<wrap>)
+            yield (%vp_9, %vv_9, %vg_9, %vn_9, %q_4, %b_5, %v_10)
+          }, else = {
+            %_t139 = u64.and(%n_2, 31:u64<wrap>)
+            %_t140 = cast<u64<wrap>>(k[%_t139])
+            %_t141 = u64.mul<wrap>(%_t140, 33:u64<wrap>)
+            %_t142 = u64.add<wrap>(ti, %_t141)
+            %q_5 = u64.add<wrap>(%_t142, 11:u64<wrap>)
+            yield (%_t30, %_t31, %_t32, %_t33, %q_5, %_t29, 1:u64<wrap>)
+          })
+          (%_t144, %_t145, %_t146, %_t147, %_t148) = call im_vb<A>(x, 128:u64<wrap>, %vp_10, %vv_10, %vg_10, %vn_10)
+          %_t149 = cast<i32<wrap>>(%v_11)
+          %_t150 = u64.gt(%n_2, 1:u64<wrap>)
+          %_t151 = select(%_t150, ac, dc)
+          %z = i32.mul<wrap>(%_t149, %_t151)
+          %_t153 = u64.sub<wrap>(%n_2, 1:u64<wrap>)
+          %_t154 = u64.and(%_t153, 15:u64<wrap>)
+          %_t155 = u64.add<wrap>(17:u64<wrap>, %_t154)
+          %_t156 = cast<u64<wrap>>(k[%_t155])
+          %_t157 = u64.eq(%_t144, 1:u64<wrap>)
+          %_t158 = i32.sub<wrap>(0:i32<wrap>, %z)
+          %_t159 = select(%_t157, %_t158, %z)
+          %_t160 = cast<i16<wrap>>(%_t159)
+          %s_co_3 = store<D>(co, %_t156, %_t160, %s_co_2)
+          yield (%_t145, %_t146, %_t147, %_t148, %s_co_3, %q_6, true, %_t144)
+        })
+        %sigue_4 = u64.lt(%n_2, 16:u64<wrap>)
+        yield (%vp_11, %vv_11, %vg_11, %vn_11, %s_co_4, %n_2, %q_7, %sigue_4, %mira_2)
+      }, else = {
+        yield (%vp_3, %vv_3, %vg_3, %vn_3, %s_co_2, %n_1, %q_2, %sigue_3, %mira_1)
+      })
+      yield (%vp_12, %vv_12, %vg_12, %vn_12, %s_co_5, %n_3, %q_8, %r_3, %sigue_5, %mira_3)
+    }, else = {
+      yield (%vp_2, %vv_2, %vg_2, %vn_2, %s_co_2, %n_1, %q_2, %r_1, %sigue_1, %mira_1)
+    })
+    yield (continue = %sigue_1, %vp_13, %vv_13, %vg_13, %vn_13, %s_co_6, %n_4, %q_9, %r_4, %sigue_6, %mira_4)
+  }
+  return (%r, %vp_1, %vv_1, %vg_1, %vn_1, %s_co_1)
+}
+
+fn im_v8_m1(a: i32<wrap>) -> (r: i32<wrap>)
+{
+  hint.inline()
+  %_t1 = i32.mul<wrap>(a, 20091:i32<wrap>)
+  %_t2 = i32.shr<wrap>(%_t1, 16:i32<wrap>)
+  %_t3 = i32.add<wrap>(%_t2, a)
+  return (%_t3)
+}
+
+fn im_v8_m2(a: i32<wrap>) -> (r: i32<wrap>)
+{
+  hint.inline()
+  %_t1 = i32.mul<wrap>(a, 35468:i32<wrap>)
+  %_t2 = i32.shr<wrap>(%_t1, 16:i32<wrap>)
+  return (%_t2)
+}
+
+; Suma a los 4x4 píxeles desde `o` la transformada de sus coeficientes. `cuantos` son los que se han leído.
+fn im_v8_pon<A, B, C>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, co: slice<B, shr, i16<wrap>>, cuantos: u8<wrap>, t: slice<C, mut, i32<wrap>>, s_y: st<A>, s_t: st<C>) -> (s_y': st<A>, s_t': st<C>)
+where disjoint(A, B, C), len(t) == 16
+{
+  hint.inline()
+  %_t1 = u8.gt(cuantos, 1:u8<wrap>)
+  (%s_y_9, %s_t_2) = gamma(%_t1, then = {
+    (%s_y_1, %s_t_1) = call im_v8_suma<A, B, C>(y, o, s, co, t, s_y, s_t)
+    yield (%s_y_1, %s_t_1)
+  }, else = {
+    %_t2 = i16.ne(co[0:u64<wrap>], 0:i16<wrap>)
+    %s_y_8 = gamma(%_t2, then = {
+      %_t3 = cast<i32<wrap>>(co[0:u64<wrap>])
+      %_t4 = i32.add<wrap>(%_t3, 4:i32<wrap>)
+      %d = i32.shr<wrap>(%_t4, 3:i32<wrap>)
+      %s_y_2 = theta_while(max = 4:u64<wrap>, init = s_y) |%k, %s_y_3| {
+        %_t6 = u64.mul<wrap>(%k, s)
+        %_t7 = u64.add<wrap>(o, %_t6)
+        %_t8 = slice.sub(y, %_t7, 4:u64<wrap>)
+        %s_y_4 = theta_while(max = 4:u64<wrap>, init = %s_y_3) |%k_1, %s_y_5| {
+          (%_t9, %s_y_6) = load<A>(%_t8, %k_1, %s_y_5)
+          %_t10 = cast<i32<wrap>>(%_t9)
+          %_t11 = i32.add<wrap>(%_t10, %d)
+          %_t12 = call im_c8(%_t11)
+          %s_y_7 = store<A>(%_t8, %k_1, %_t12, %s_y_6)
+          yield (continue = true, %s_y_7)
+        }
+        yield (continue = true, %s_y_4)
+      }
+      yield %s_y_2
+    }, else = {
+      yield s_y
+    })
+    yield (%s_y_8, s_t)
+  })
+  return (%s_y_9, %s_t_2)
+}
+
+fn im_v8_suma<A, B, C>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, co: slice<B, shr, i16<wrap>>, t: slice<C, mut, i32<wrap>>, s_y: st<A>, s_t: st<C>) -> (s_y': st<A>, s_t': st<C>)
+where disjoint(A, B, C), len(t) == 16
+{
+  %_t1 = slice.sub(co, 0:u64<wrap>, 16:u64<wrap>)
+  %s_t_1 = theta_while(max = 4:u64<wrap>, init = s_t) |%k, %s_t_2| {
+    %_t2 = cast<i32<wrap>>(%_t1[%k])
+    %_t3 = u64.add<wrap>(%k, 8:u64<wrap>)
+    %_t4 = cast<i32<wrap>>(%_t1[%_t3])
+    %a = i32.add<wrap>(%_t2, %_t4)
+    %_t6 = cast<i32<wrap>>(%_t1[%k])
+    %_t7 = u64.add<wrap>(%k, 8:u64<wrap>)
+    %_t8 = cast<i32<wrap>>(%_t1[%_t7])
+    %b = i32.sub<wrap>(%_t6, %_t8)
+    %_t10 = u64.add<wrap>(%k, 4:u64<wrap>)
+    %_t11 = cast<i32<wrap>>(%_t1[%_t10])
+    %_t12 = call im_v8_m2(%_t11)
+    %_t13 = u64.add<wrap>(%k, 12:u64<wrap>)
+    %_t14 = cast<i32<wrap>>(%_t1[%_t13])
+    %_t15 = call im_v8_m1(%_t14)
+    %c = i32.sub<wrap>(%_t12, %_t15)
+    %_t17 = u64.add<wrap>(%k, 4:u64<wrap>)
+    %_t18 = cast<i32<wrap>>(%_t1[%_t17])
+    %_t19 = call im_v8_m1(%_t18)
+    %_t20 = u64.add<wrap>(%k, 12:u64<wrap>)
+    %_t21 = cast<i32<wrap>>(%_t1[%_t20])
+    %_t22 = call im_v8_m2(%_t21)
+    %d = i32.add<wrap>(%_t19, %_t22)
+    %_t24 = i32.add<wrap>(%a, %d)
+    %s_t_3 = store<C>(t, %k, %_t24, %s_t_2)
+    %_t25 = u64.add<wrap>(%k, 4:u64<wrap>)
+    %_t26 = i32.add<wrap>(%b, %c)
+    %s_t_4 = store<C>(t, %_t25, %_t26, %s_t_3)
+    %_t27 = u64.add<wrap>(%k, 8:u64<wrap>)
+    %_t28 = i32.sub<wrap>(%b, %c)
+    %s_t_5 = store<C>(t, %_t27, %_t28, %s_t_4)
+    %_t29 = u64.add<wrap>(%k, 12:u64<wrap>)
+    %_t30 = i32.sub<wrap>(%a, %d)
+    %s_t_6 = store<C>(t, %_t29, %_t30, %s_t_5)
+    yield (continue = true, %s_t_6)
+  }
+  (%s_y_1, %s_t_7) = theta_while(max = 4:u64<wrap>, init = (s_y, %s_t_1)) |%k_1, (%s_y_2, %s_t_8)| {
+    %_t31 = u64.mul<wrap>(%k_1, s)
+    %_t32 = u64.add<wrap>(o, %_t31)
+    %_t33 = slice.sub(y, %_t32, 4:u64<wrap>)
+    %_t34 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    (%_t35, %s_t_9) = load<C>(t, %_t34, %s_t_8)
+    %_t36 = i32.add<wrap>(%_t35, 4:i32<wrap>)
+    %_t37 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t38 = u64.add<wrap>(%_t37, 2:u64<wrap>)
+    (%_t39, %s_t_10) = load<C>(t, %_t38, %s_t_9)
+    %a_1 = i32.add<wrap>(%_t36, %_t39)
+    %_t41 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    (%_t42, %s_t_11) = load<C>(t, %_t41, %s_t_10)
+    %_t43 = i32.add<wrap>(%_t42, 4:i32<wrap>)
+    %_t44 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t45 = u64.add<wrap>(%_t44, 2:u64<wrap>)
+    (%_t46, %s_t_12) = load<C>(t, %_t45, %s_t_11)
+    %b_1 = i32.sub<wrap>(%_t43, %_t46)
+    %_t48 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t49 = u64.add<wrap>(%_t48, 1:u64<wrap>)
+    (%_t50, %s_t_13) = load<C>(t, %_t49, %s_t_12)
+    %_t51 = call im_v8_m2(%_t50)
+    %_t52 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t53 = u64.add<wrap>(%_t52, 3:u64<wrap>)
+    (%_t54, %s_t_14) = load<C>(t, %_t53, %s_t_13)
+    %_t55 = call im_v8_m1(%_t54)
+    %c_1 = i32.sub<wrap>(%_t51, %_t55)
+    %_t57 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t58 = u64.add<wrap>(%_t57, 1:u64<wrap>)
+    (%_t59, %s_t_15) = load<C>(t, %_t58, %s_t_14)
+    %_t60 = call im_v8_m1(%_t59)
+    %_t61 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t62 = u64.add<wrap>(%_t61, 3:u64<wrap>)
+    (%_t63, %s_t_16) = load<C>(t, %_t62, %s_t_15)
+    %_t64 = call im_v8_m2(%_t63)
+    %d_1 = i32.add<wrap>(%_t60, %_t64)
+    (%_t66, %s_y_3) = load<A>(%_t33, 0:u64<wrap>, %s_y_2)
+    %_t67 = cast<i32<wrap>>(%_t66)
+    %_t68 = i32.add<wrap>(%a_1, %d_1)
+    %_t69 = i32.shr<wrap>(%_t68, 3:i32<wrap>)
+    %_t70 = i32.add<wrap>(%_t67, %_t69)
+    %_t71 = call im_c8(%_t70)
+    %s_y_4 = store<A>(%_t33, 0:u64<wrap>, %_t71, %s_y_3)
+    (%_t72, %s_y_5) = load<A>(%_t33, 1:u64<wrap>, %s_y_4)
+    %_t73 = cast<i32<wrap>>(%_t72)
+    %_t74 = i32.add<wrap>(%b_1, %c_1)
+    %_t75 = i32.shr<wrap>(%_t74, 3:i32<wrap>)
+    %_t76 = i32.add<wrap>(%_t73, %_t75)
+    %_t77 = call im_c8(%_t76)
+    %s_y_6 = store<A>(%_t33, 1:u64<wrap>, %_t77, %s_y_5)
+    (%_t78, %s_y_7) = load<A>(%_t33, 2:u64<wrap>, %s_y_6)
+    %_t79 = cast<i32<wrap>>(%_t78)
+    %_t80 = i32.sub<wrap>(%b_1, %c_1)
+    %_t81 = i32.shr<wrap>(%_t80, 3:i32<wrap>)
+    %_t82 = i32.add<wrap>(%_t79, %_t81)
+    %_t83 = call im_c8(%_t82)
+    %s_y_8 = store<A>(%_t33, 2:u64<wrap>, %_t83, %s_y_7)
+    (%_t84, %s_y_9) = load<A>(%_t33, 3:u64<wrap>, %s_y_8)
+    %_t85 = cast<i32<wrap>>(%_t84)
+    %_t86 = i32.sub<wrap>(%a_1, %d_1)
+    %_t87 = i32.shr<wrap>(%_t86, 3:i32<wrap>)
+    %_t88 = i32.add<wrap>(%_t85, %_t87)
+    %_t89 = call im_c8(%_t88)
+    %s_y_10 = store<A>(%_t33, 3:u64<wrap>, %_t89, %s_y_9)
+    yield (continue = true, %s_y_10, %s_t_16)
+  }
+  return (%s_y_1, %s_t_7)
+}
+
+; La transformada de las continuas: deja cada una en el primer sitio de su bloque.
+fn im_v8_continuas<A, B>(co: slice<A, mut, i16<wrap>>, t: slice<B, mut, i32<wrap>>, s_co: st<A>, s_t: st<B>) -> (s_co': st<A>, s_t': st<B>)
+where disjoint(A, B), len(co) == 400, len(t) == 16
+{
+  (%s_co_1, %s_t_1) = theta_while(max = 4:u64<wrap>, init = (s_co, s_t)) |%k, (%s_co_2, %s_t_2)| {
+    %_t1 = u64.add<wrap>(384:u64<wrap>, %k)
+    (%_t2, %s_co_3) = load<A>(co, %_t1, %s_co_2)
+    %_t3 = cast<i32<wrap>>(%_t2)
+    %_t4 = u64.add<wrap>(396:u64<wrap>, %k)
+    (%_t5, %s_co_4) = load<A>(co, %_t4, %s_co_3)
+    %_t6 = cast<i32<wrap>>(%_t5)
+    %a = i32.add<wrap>(%_t3, %_t6)
+    %_t8 = u64.add<wrap>(388:u64<wrap>, %k)
+    (%_t9, %s_co_5) = load<A>(co, %_t8, %s_co_4)
+    %_t10 = cast<i32<wrap>>(%_t9)
+    %_t11 = u64.add<wrap>(392:u64<wrap>, %k)
+    (%_t12, %s_co_6) = load<A>(co, %_t11, %s_co_5)
+    %_t13 = cast<i32<wrap>>(%_t12)
+    %b = i32.add<wrap>(%_t10, %_t13)
+    %_t15 = u64.add<wrap>(388:u64<wrap>, %k)
+    (%_t16, %s_co_7) = load<A>(co, %_t15, %s_co_6)
+    %_t17 = cast<i32<wrap>>(%_t16)
+    %_t18 = u64.add<wrap>(392:u64<wrap>, %k)
+    (%_t19, %s_co_8) = load<A>(co, %_t18, %s_co_7)
+    %_t20 = cast<i32<wrap>>(%_t19)
+    %c = i32.sub<wrap>(%_t17, %_t20)
+    %_t22 = u64.add<wrap>(384:u64<wrap>, %k)
+    (%_t23, %s_co_9) = load<A>(co, %_t22, %s_co_8)
+    %_t24 = cast<i32<wrap>>(%_t23)
+    %_t25 = u64.add<wrap>(396:u64<wrap>, %k)
+    (%_t26, %s_co_10) = load<A>(co, %_t25, %s_co_9)
+    %_t27 = cast<i32<wrap>>(%_t26)
+    %d = i32.sub<wrap>(%_t24, %_t27)
+    %_t29 = i32.add<wrap>(%a, %b)
+    %s_t_3 = store<B>(t, %k, %_t29, %s_t_2)
+    %_t30 = u64.add<wrap>(%k, 8:u64<wrap>)
+    %_t31 = i32.sub<wrap>(%a, %b)
+    %s_t_4 = store<B>(t, %_t30, %_t31, %s_t_3)
+    %_t32 = u64.add<wrap>(%k, 4:u64<wrap>)
+    %_t33 = i32.add<wrap>(%d, %c)
+    %s_t_5 = store<B>(t, %_t32, %_t33, %s_t_4)
+    %_t34 = u64.add<wrap>(%k, 12:u64<wrap>)
+    %_t35 = i32.sub<wrap>(%d, %c)
+    %s_t_6 = store<B>(t, %_t34, %_t35, %s_t_5)
+    yield (continue = true, %s_co_10, %s_t_6)
+  }
+  (%s_co_11, %s_t_7) = theta_while(max = 4:u64<wrap>, init = (%s_co_1, %s_t_1)) |%k_1, (%s_co_12, %s_t_8)| {
+    %_t36 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    (%_t37, %s_t_9) = load<B>(t, %_t36, %s_t_8)
+    %e = i32.add<wrap>(%_t37, 3:i32<wrap>)
+    %_t39 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t40 = u64.add<wrap>(%_t39, 3:u64<wrap>)
+    (%_t41, %s_t_10) = load<B>(t, %_t40, %s_t_9)
+    %a_1 = i32.add<wrap>(%e, %_t41)
+    %_t43 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t44 = u64.add<wrap>(%_t43, 1:u64<wrap>)
+    (%_t45, %s_t_11) = load<B>(t, %_t44, %s_t_10)
+    %_t46 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t47 = u64.add<wrap>(%_t46, 2:u64<wrap>)
+    (%_t48, %s_t_12) = load<B>(t, %_t47, %s_t_11)
+    %b_1 = i32.add<wrap>(%_t45, %_t48)
+    %_t50 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t51 = u64.add<wrap>(%_t50, 1:u64<wrap>)
+    (%_t52, %s_t_13) = load<B>(t, %_t51, %s_t_12)
+    %_t53 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t54 = u64.add<wrap>(%_t53, 2:u64<wrap>)
+    (%_t55, %s_t_14) = load<B>(t, %_t54, %s_t_13)
+    %c_1 = i32.sub<wrap>(%_t52, %_t55)
+    %_t57 = u64.mul<wrap>(%k_1, 4:u64<wrap>)
+    %_t58 = u64.add<wrap>(%_t57, 3:u64<wrap>)
+    (%_t59, %s_t_15) = load<B>(t, %_t58, %s_t_14)
+    %d_1 = i32.sub<wrap>(%e, %_t59)
+    %_t61 = u64.mul<wrap>(%k_1, 64:u64<wrap>)
+    %_t62 = i32.add<wrap>(%a_1, %b_1)
+    %_t63 = i32.shr<wrap>(%_t62, 3:i32<wrap>)
+    %_t64 = cast<i16<wrap>>(%_t63)
+    %s_co_13 = store<A>(co, %_t61, %_t64, %s_co_12)
+    %_t65 = u64.mul<wrap>(%k_1, 64:u64<wrap>)
+    %_t66 = u64.add<wrap>(%_t65, 16:u64<wrap>)
+    %_t67 = i32.add<wrap>(%d_1, %c_1)
+    %_t68 = i32.shr<wrap>(%_t67, 3:i32<wrap>)
+    %_t69 = cast<i16<wrap>>(%_t68)
+    %s_co_14 = store<A>(co, %_t66, %_t69, %s_co_13)
+    %_t70 = u64.mul<wrap>(%k_1, 64:u64<wrap>)
+    %_t71 = u64.add<wrap>(%_t70, 32:u64<wrap>)
+    %_t72 = i32.sub<wrap>(%a_1, %b_1)
+    %_t73 = i32.shr<wrap>(%_t72, 3:i32<wrap>)
+    %_t74 = cast<i16<wrap>>(%_t73)
+    %s_co_15 = store<A>(co, %_t71, %_t74, %s_co_14)
+    %_t75 = u64.mul<wrap>(%k_1, 64:u64<wrap>)
+    %_t76 = u64.add<wrap>(%_t75, 48:u64<wrap>)
+    %_t77 = i32.sub<wrap>(%d_1, %c_1)
+    %_t78 = i32.shr<wrap>(%_t77, 3:i32<wrap>)
+    %_t79 = cast<i16<wrap>>(%_t78)
+    %s_co_16 = store<A>(co, %_t76, %_t79, %s_co_15)
+    yield (continue = true, %s_co_16, %s_t_15)
+  }
+  return (%s_co_11, %s_t_7)
+}
+
+; Predice un cuadro de n x n, con n = 16 u 8. Modos: 0 media, 1 plano, 2 vertical, 3 horizontal.
+fn im_v8_cuadro<A>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, n: u64<wrap>, m: u64<wrap>, arriba: bool, lado: bool, s_y: st<A>) -> (s_y': st<A>)
+{
+  %_t1 = u64.eq(m, 0:u64<wrap>)
+  %s_y_28 = gamma(%_t1, then = {
+    (%s_y_1, %a, %b) = theta_while(max = n, init = (s_y, 0:u64<wrap>, 0:u64<wrap>)) |%k, (%s_y_2, %a_1, %b_1)| {
+      %_t2 = u64.sub<wrap>(o, s)
+      %_t3 = u64.add<wrap>(%_t2, %k)
+      (%_t4, %s_y_3) = load<A>(y, %_t3, %s_y_2)
+      %_t5 = cast<u64<wrap>>(%_t4)
+      %a_2 = u64.add<wrap>(%a_1, %_t5)
+      %_t7 = u64.mul<wrap>(%k, s)
+      %_t8 = u64.add<wrap>(o, %_t7)
+      %_t9 = u64.sub<wrap>(%_t8, 1:u64<wrap>)
+      (%_t10, %s_y_4) = load<A>(y, %_t9, %s_y_3)
+      %_t11 = cast<u64<wrap>>(%_t10)
+      %b_2 = u64.add<wrap>(%b_1, %_t11)
+      yield (continue = true, %s_y_4, %a_2, %b_2)
+    }
+    %_t13 = bool.and(arriba, lado)
+    %_t26 = gamma(%_t13, then = {
+      %_t14 = u64.add<wrap>(%a, %b)
+      %_t15 = u64.add<wrap>(%_t14, n)
+      %_t16 = u64.mul<wrap>(2:u64<wrap>, n)
+      %_t17 = u64.div<wrap>(%_t15, %_t16)
+      yield %_t17
+    }, else = {
+      %_t25 = gamma(arriba, then = {
+        %_t18 = u64.div<wrap>(n, 2:u64<wrap>)
+        %_t19 = u64.add<wrap>(%a, %_t18)
+        %_t20 = u64.div<wrap>(%_t19, n)
+        yield %_t20
+      }, else = {
+        %_t24 = gamma(lado, then = {
+          %_t21 = u64.div<wrap>(n, 2:u64<wrap>)
+          %_t22 = u64.add<wrap>(%b, %_t21)
+          %_t23 = u64.div<wrap>(%_t22, n)
+          yield %_t23
+        }, else = {
+          yield 128:u64<wrap>
+        })
+        yield %_t24
+      })
+      yield %_t25
+    })
+    %s_y_5 = theta_while(max = n, init = %s_y_1) |%k_1, %s_y_6| {
+      %_t27 = u64.mul<wrap>(%k_1, s)
+      %_t28 = u64.add<wrap>(o, %_t27)
+      %_t29 = slice.sub(y, %_t28, n)
+      %_t30 = cast<u8<wrap>>(%_t26)
+      %s_y_7 = call im_llena<A>(%_t29, %_t30, %s_y_6)
+      yield (continue = true, %s_y_7)
+    }
+    yield %s_y_5
+  }, else = {
+    %_t31 = u64.eq(m, 1:u64<wrap>)
+    %s_y_27 = gamma(%_t31, then = {
+      %_t32 = u64.sub<wrap>(o, s)
+      %_t33 = u64.sub<wrap>(%_t32, 1:u64<wrap>)
+      (%_t34, %s_y_8) = load<A>(y, %_t33, s_y)
+      %c = cast<i32<wrap>>(%_t34)
+      %s_y_9 = theta_while(max = n, init = %s_y_8) |%k_2, %s_y_10| {
+        %_t36 = u64.mul<wrap>(%k_2, s)
+        %_t37 = u64.add<wrap>(o, %_t36)
+        %_t38 = u64.sub<wrap>(%_t37, 1:u64<wrap>)
+        (%_t39, %s_y_11) = load<A>(y, %_t38, %s_y_10)
+        %_t40 = cast<i32<wrap>>(%_t39)
+        %l = i32.sub<wrap>(%_t40, %c)
+        %s_y_12 = theta_while(max = n, init = %s_y_11) |%k_3, %s_y_13| {
+          %_t42 = u64.mul<wrap>(%k_2, s)
+          %_t43 = u64.add<wrap>(o, %_t42)
+          %_t44 = u64.add<wrap>(%_t43, %k_3)
+          %_t45 = u64.sub<wrap>(o, s)
+          %_t46 = u64.add<wrap>(%_t45, %k_3)
+          (%_t47, %s_y_14) = load<A>(y, %_t46, %s_y_13)
+          %_t48 = cast<i32<wrap>>(%_t47)
+          %_t49 = i32.add<wrap>(%_t48, %l)
+          %_t50 = call im_c8(%_t49)
+          %s_y_15 = store<A>(y, %_t44, %_t50, %s_y_14)
+          yield (continue = true, %s_y_15)
+        }
+        yield (continue = true, %s_y_12)
+      }
+      yield %s_y_9
+    }, else = {
+      %_t51 = u64.eq(m, 2:u64<wrap>)
+      %s_y_26 = gamma(%_t51, then = {
+        %s_y_16 = theta_while(max = n, init = s_y) |%k_4, %s_y_17| {
+          %s_y_18 = theta_while(max = n, init = %s_y_17) |%k_5, %s_y_19| {
+            %_t52 = u64.mul<wrap>(%k_4, s)
+            %_t53 = u64.add<wrap>(o, %_t52)
+            %_t54 = u64.add<wrap>(%_t53, %k_5)
+            %_t55 = u64.sub<wrap>(o, s)
+            %_t56 = u64.add<wrap>(%_t55, %k_5)
+            (%_t57, %s_y_20) = load<A>(y, %_t56, %s_y_19)
+            %s_y_21 = store<A>(y, %_t54, %_t57, %s_y_20)
+            yield (continue = true, %s_y_21)
+          }
+          yield (continue = true, %s_y_18)
+        }
+        yield %s_y_16
+      }, else = {
+        %s_y_22 = theta_while(max = n, init = s_y) |%k_6, %s_y_23| {
+          %_t58 = u64.mul<wrap>(%k_6, s)
+          %_t59 = u64.add<wrap>(o, %_t58)
+          %_t60 = slice.sub(y, %_t59, n)
+          %_t61 = u64.mul<wrap>(%k_6, s)
+          %_t62 = u64.add<wrap>(o, %_t61)
+          %_t63 = u64.sub<wrap>(%_t62, 1:u64<wrap>)
+          (%_t64, %s_y_24) = load<A>(y, %_t63, %s_y_23)
+          %s_y_25 = call im_llena<A>(%_t60, %_t64, %s_y_24)
+          yield (continue = true, %s_y_25)
+        }
+        yield %s_y_22
+      })
+      yield %s_y_26
+    })
+    yield %s_y_27
+  })
+  return (%s_y_28)
+}
+
+fn im_v8_tres(a: u8<wrap>, b: u8<wrap>, c: u8<wrap>) -> (r: u8<wrap>)
+{
+  hint.inline()
+  %_t1 = cast<u32<wrap>>(a)
+  %_t2 = cast<u32<wrap>>(b)
+  %_t3 = u32.mul<wrap>(2:u32<wrap>, %_t2)
+  %_t4 = u32.add<wrap>(%_t1, %_t3)
+  %_t5 = cast<u32<wrap>>(c)
+  %_t6 = u32.add<wrap>(%_t4, %_t5)
+  %_t7 = u32.add<wrap>(%_t6, 2:u32<wrap>)
+  %_t8 = u32.shr<wrap>(%_t7, 2:u32<wrap>)
+  %_t9 = cast<u8<wrap>>(%_t8)
+  return (%_t9)
+}
+
+fn im_v8_dos(a: u8<wrap>, b: u8<wrap>) -> (r: u8<wrap>)
+{
+  hint.inline()
+  %_t1 = cast<u32<wrap>>(a)
+  %_t2 = cast<u32<wrap>>(b)
+  %_t3 = u32.add<wrap>(%_t1, %_t2)
+  %_t4 = u32.add<wrap>(%_t3, 1:u32<wrap>)
+  %_t5 = u32.shr<wrap>(%_t4, 1:u32<wrap>)
+  %_t6 = cast<u8<wrap>>(%_t5)
+  return (%_t6)
+}
+
+; Predice un bloque de 4x4. `e` es su borde: de 0 a 3 la izquierda de abajo arriba, 4 la esquina y de 5 a 12 lo de encima.
+fn im_v8_cuatro<A, B>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, m: u64<wrap>, e: slice<B, shr, u8<wrap>>, s_y: st<A>) -> (s_y': st<A>)
+where disjoint(A, B), len(e) == 13
+{
+  %_t1 = slice.sub(y, o, 4:u64<wrap>)
+  %_t2 = u64.add<wrap>(o, s)
+  %_t3 = slice.sub(y, %_t2, 4:u64<wrap>)
+  %_t4 = u64.mul<wrap>(2:u64<wrap>, s)
+  %_t5 = u64.add<wrap>(o, %_t4)
+  %_t6 = slice.sub(y, %_t5, 4:u64<wrap>)
+  %_t7 = u64.mul<wrap>(3:u64<wrap>, s)
+  %_t8 = u64.add<wrap>(o, %_t7)
+  %_t9 = slice.sub(y, %_t8, 4:u64<wrap>)
+  %_t10 = u64.eq(m, 0:u64<wrap>)
+  %s_y_80 = gamma(%_t10, then = {
+    %v = theta_while(max = 4:u64<wrap>, init = 4:u64<wrap>) |%k, %v_1| {
+      %_t11 = cast<u64<wrap>>(e[%k])
+      %_t12 = u64.add<wrap>(5:u64<wrap>, %k)
+      %_t13 = cast<u64<wrap>>(e[%_t12])
+      %_t14 = u64.add<wrap>(%_t11, %_t13)
+      %v_2 = u64.add<wrap>(%v_1, %_t14)
+      yield (continue = true, %v_2)
+    }
+    %s_y_1 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_1, %s_y_2| {
+      %_t16 = u64.mul<wrap>(%k_1, s)
+      %_t17 = u64.add<wrap>(o, %_t16)
+      %_t18 = slice.sub(y, %_t17, 4:u64<wrap>)
+      %_t19 = u64.shr<wrap>(%v, 3:u64<wrap>)
+      %_t20 = cast<u8<wrap>>(%_t19)
+      %s_y_3 = call im_llena<A>(%_t18, %_t20, %s_y_2)
+      yield (continue = true, %s_y_3)
+    }
+    yield %s_y_1
+  }, else = {
+    %_t21 = u64.eq(m, 1:u64<wrap>)
+    %s_y_79 = gamma(%_t21, then = {
+      %s_y_4 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_2, %s_y_5| {
+        %_t22 = u64.sub<wrap>(3:u64<wrap>, %k_2)
+        %_t23 = cast<i32<wrap>>(e[%_t22])
+        %_t24 = cast<i32<wrap>>(e[4:u64<wrap>])
+        %l = i32.sub<wrap>(%_t23, %_t24)
+        %s_y_6 = theta_while(max = 4:u64<wrap>, init = %s_y_5) |%k_3, %s_y_7| {
+          %_t26 = u64.mul<wrap>(%k_2, s)
+          %_t27 = u64.add<wrap>(o, %_t26)
+          %_t28 = u64.add<wrap>(%_t27, %k_3)
+          %_t29 = u64.add<wrap>(5:u64<wrap>, %k_3)
+          %_t30 = cast<i32<wrap>>(e[%_t29])
+          %_t31 = i32.add<wrap>(%_t30, %l)
+          %_t32 = call im_c8(%_t31)
+          %s_y_8 = store<A>(y, %_t28, %_t32, %s_y_7)
+          yield (continue = true, %s_y_8)
+        }
+        yield (continue = true, %s_y_6)
+      }
+      yield %s_y_4
+    }, else = {
+      %_t33 = u64.eq(m, 2:u64<wrap>)
+      %s_y_78 = gamma(%_t33, then = {
+        %s_y_9 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_4, %s_y_10| {
+          %s_y_11 = theta_while(max = 4:u64<wrap>, init = %s_y_10) |%k_5, %s_y_12| {
+            %_t34 = u64.mul<wrap>(%k_4, s)
+            %_t35 = u64.add<wrap>(o, %_t34)
+            %_t36 = u64.add<wrap>(%_t35, %k_5)
+            %_t37 = u64.add<wrap>(4:u64<wrap>, %k_5)
+            %_t38 = u64.add<wrap>(5:u64<wrap>, %k_5)
+            %_t39 = u64.add<wrap>(6:u64<wrap>, %k_5)
+            %_t40 = call im_v8_tres(e[%_t37], e[%_t38], e[%_t39])
+            %s_y_13 = store<A>(y, %_t36, %_t40, %s_y_12)
+            yield (continue = true, %s_y_13)
+          }
+          yield (continue = true, %s_y_11)
+        }
+        yield %s_y_9
+      }, else = {
+        %_t41 = u64.eq(m, 3:u64<wrap>)
+        %s_y_77 = gamma(%_t41, then = {
+          %s_y_14 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_6, %s_y_15| {
+            %_t42 = u64.mul<wrap>(%k_6, s)
+            %_t43 = u64.add<wrap>(o, %_t42)
+            %_t44 = slice.sub(y, %_t43, 4:u64<wrap>)
+            %_t45 = u64.sub<wrap>(4:u64<wrap>, %k_6)
+            %_t46 = u64.sub<wrap>(3:u64<wrap>, %k_6)
+            %_t47 = u64.eq(%k_6, 3:u64<wrap>)
+            %_t48 = u64.sub<wrap>(2:u64<wrap>, %k_6)
+            %_t49 = select(%_t47, 0:u64<wrap>, %_t48)
+            %_t50 = call im_v8_tres(e[%_t45], e[%_t46], e[%_t49])
+            %s_y_16 = call im_llena<A>(%_t44, %_t50, %s_y_15)
+            yield (continue = true, %s_y_16)
+          }
+          yield %s_y_14
+        }, else = {
+          %_t51 = u64.eq(m, 4:u64<wrap>)
+          %s_y_76 = gamma(%_t51, then = {
+            %s_y_17 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_7, %s_y_18| {
+              %s_y_19 = theta_while(max = 4:u64<wrap>, init = %s_y_18) |%k_8, %s_y_20| {
+                %_t52 = u64.mul<wrap>(%k_7, s)
+                %_t53 = u64.add<wrap>(o, %_t52)
+                %_t54 = u64.add<wrap>(%_t53, %k_8)
+                %_t55 = u64.add<wrap>(3:u64<wrap>, %k_8)
+                %_t56 = u64.sub<wrap>(%_t55, %k_7)
+                %_t57 = u64.add<wrap>(4:u64<wrap>, %k_8)
+                %_t58 = u64.sub<wrap>(%_t57, %k_7)
+                %_t59 = u64.add<wrap>(5:u64<wrap>, %k_8)
+                %_t60 = u64.sub<wrap>(%_t59, %k_7)
+                %_t61 = call im_v8_tres(e[%_t56], e[%_t58], e[%_t60])
+                %s_y_21 = store<A>(y, %_t54, %_t61, %s_y_20)
+                yield (continue = true, %s_y_21)
+              }
+              yield (continue = true, %s_y_19)
+            }
+            yield %s_y_17
+          }, else = {
+            %_t62 = u64.eq(m, 6:u64<wrap>)
+            %s_y_75 = gamma(%_t62, then = {
+              %s_y_22 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_9, %s_y_23| {
+                %s_y_24 = theta_while(max = 4:u64<wrap>, init = %s_y_23) |%k_10, %s_y_25| {
+                  %_t63 = u64.mul<wrap>(%k_9, s)
+                  %_t64 = u64.add<wrap>(o, %_t63)
+                  %_t65 = u64.add<wrap>(%_t64, %k_10)
+                  %_t66 = u64.add<wrap>(5:u64<wrap>, %k_9)
+                  %_t67 = u64.add<wrap>(%_t66, %k_10)
+                  %_t68 = u64.add<wrap>(6:u64<wrap>, %k_9)
+                  %_t69 = u64.add<wrap>(%_t68, %k_10)
+                  %_t70 = u64.add<wrap>(7:u64<wrap>, %k_9)
+                  %_t71 = u64.add<wrap>(%_t70, %k_10)
+                  %_t72 = u64.min(%_t71, 12:u64<wrap>)
+                  %_t73 = call im_v8_tres(e[%_t67], e[%_t69], e[%_t72])
+                  %s_y_26 = store<A>(y, %_t65, %_t73, %s_y_25)
+                  yield (continue = true, %s_y_26)
+                }
+                yield (continue = true, %s_y_24)
+              }
+              yield %s_y_22
+            }, else = {
+              %_t74 = u64.eq(m, 5:u64<wrap>)
+              %s_y_74 = gamma(%_t74, then = {
+                %s_y_27 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_11, %s_y_28| {
+                  %_t75 = u64.add<wrap>(4:u64<wrap>, %k_11)
+                  %_t76 = u64.add<wrap>(5:u64<wrap>, %k_11)
+                  %_t77 = call im_v8_dos(e[%_t75], e[%_t76])
+                  %s_y_29 = store<A>(%_t1, %k_11, %_t77, %s_y_28)
+                  %_t78 = u64.add<wrap>(3:u64<wrap>, %k_11)
+                  %_t79 = u64.add<wrap>(4:u64<wrap>, %k_11)
+                  %_t80 = u64.add<wrap>(5:u64<wrap>, %k_11)
+                  %_t81 = call im_v8_tres(e[%_t78], e[%_t79], e[%_t80])
+                  %s_y_30 = store<A>(%_t3, %k_11, %_t81, %s_y_29)
+                  yield (continue = true, %s_y_30)
+                }
+                %_t82 = call im_v8_tres(e[2:u64<wrap>], e[3:u64<wrap>], e[4:u64<wrap>])
+                %s_y_31 = store<A>(%_t6, 0:u64<wrap>, %_t82, %s_y_27)
+                %_t83 = call im_v8_tres(e[1:u64<wrap>], e[2:u64<wrap>], e[3:u64<wrap>])
+                %s_y_32 = store<A>(%_t9, 0:u64<wrap>, %_t83, %s_y_31)
+                %s_y_33 = theta_while(max = 3:u64<wrap>, init = %s_y_32) |%k_12, %s_y_34| {
+                  %_t84 = u64.add<wrap>(%k_12, 1:u64<wrap>)
+                  %_t85 = u64.add<wrap>(4:u64<wrap>, %k_12)
+                  %_t86 = u64.add<wrap>(5:u64<wrap>, %k_12)
+                  %_t87 = call im_v8_dos(e[%_t85], e[%_t86])
+                  %s_y_35 = store<A>(%_t6, %_t84, %_t87, %s_y_34)
+                  %_t88 = u64.add<wrap>(%k_12, 1:u64<wrap>)
+                  %_t89 = u64.add<wrap>(3:u64<wrap>, %k_12)
+                  %_t90 = u64.add<wrap>(4:u64<wrap>, %k_12)
+                  %_t91 = u64.add<wrap>(5:u64<wrap>, %k_12)
+                  %_t92 = call im_v8_tres(e[%_t89], e[%_t90], e[%_t91])
+                  %s_y_36 = store<A>(%_t9, %_t88, %_t92, %s_y_35)
+                  yield (continue = true, %s_y_36)
+                }
+                yield %s_y_33
+              }, else = {
+                %_t93 = u64.eq(m, 7:u64<wrap>)
+                %s_y_73 = gamma(%_t93, then = {
+                  %s_y_37 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_13, %s_y_38| {
+                    %_t94 = u64.add<wrap>(5:u64<wrap>, %k_13)
+                    %_t95 = u64.add<wrap>(6:u64<wrap>, %k_13)
+                    %_t96 = call im_v8_dos(e[%_t94], e[%_t95])
+                    %s_y_39 = store<A>(%_t1, %k_13, %_t96, %s_y_38)
+                    %_t97 = u64.add<wrap>(5:u64<wrap>, %k_13)
+                    %_t98 = u64.add<wrap>(6:u64<wrap>, %k_13)
+                    %_t99 = u64.add<wrap>(7:u64<wrap>, %k_13)
+                    %_t100 = call im_v8_tres(e[%_t97], e[%_t98], e[%_t99])
+                    %s_y_40 = store<A>(%_t3, %k_13, %_t100, %s_y_39)
+                    yield (continue = true, %s_y_40)
+                  }
+                  %s_y_41 = theta_while(max = 3:u64<wrap>, init = %s_y_37) |%k_14, %s_y_42| {
+                    %_t101 = u64.add<wrap>(6:u64<wrap>, %k_14)
+                    %_t102 = u64.add<wrap>(7:u64<wrap>, %k_14)
+                    %_t103 = call im_v8_dos(e[%_t101], e[%_t102])
+                    %s_y_43 = store<A>(%_t6, %k_14, %_t103, %s_y_42)
+                    %_t104 = u64.add<wrap>(6:u64<wrap>, %k_14)
+                    %_t105 = u64.add<wrap>(7:u64<wrap>, %k_14)
+                    %_t106 = u64.add<wrap>(8:u64<wrap>, %k_14)
+                    %_t107 = call im_v8_tres(e[%_t104], e[%_t105], e[%_t106])
+                    %s_y_44 = store<A>(%_t9, %k_14, %_t107, %s_y_43)
+                    yield (continue = true, %s_y_44)
+                  }
+                  %_t108 = call im_v8_tres(e[9:u64<wrap>], e[10:u64<wrap>], e[11:u64<wrap>])
+                  %s_y_45 = store<A>(%_t6, 3:u64<wrap>, %_t108, %s_y_41)
+                  %_t109 = call im_v8_tres(e[10:u64<wrap>], e[11:u64<wrap>], e[12:u64<wrap>])
+                  %s_y_46 = store<A>(%_t9, 3:u64<wrap>, %_t109, %s_y_45)
+                  yield %s_y_46
+                }, else = {
+                  %_t110 = u64.eq(m, 8:u64<wrap>)
+                  %s_y_72 = gamma(%_t110, then = {
+                    %s_y_47 = theta_while(max = 4:u64<wrap>, init = s_y) |%k_15, %s_y_48| {
+                      %_t111 = u64.mul<wrap>(%k_15, s)
+                      %_t112 = u64.add<wrap>(o, %_t111)
+                      %_t113 = slice.sub(y, %_t112, 4:u64<wrap>)
+                      %_t114 = u64.sub<wrap>(3:u64<wrap>, %k_15)
+                      %_t115 = u64.sub<wrap>(4:u64<wrap>, %k_15)
+                      %_t116 = call im_v8_dos(e[%_t114], e[%_t115])
+                      %s_y_49 = store<A>(%_t113, 0:u64<wrap>, %_t116, %s_y_48)
+                      %_t117 = u64.sub<wrap>(3:u64<wrap>, %k_15)
+                      %_t118 = u64.sub<wrap>(4:u64<wrap>, %k_15)
+                      %_t119 = u64.sub<wrap>(5:u64<wrap>, %k_15)
+                      %_t120 = call im_v8_tres(e[%_t117], e[%_t118], e[%_t119])
+                      %s_y_50 = store<A>(%_t113, 1:u64<wrap>, %_t120, %s_y_49)
+                      yield (continue = true, %s_y_50)
+                    }
+                    %_t121 = call im_v8_tres(e[4:u64<wrap>], e[5:u64<wrap>], e[6:u64<wrap>])
+                    %s_y_51 = store<A>(%_t1, 2:u64<wrap>, %_t121, %s_y_47)
+                    %_t122 = call im_v8_tres(e[5:u64<wrap>], e[6:u64<wrap>], e[7:u64<wrap>])
+                    %s_y_52 = store<A>(%_t1, 3:u64<wrap>, %_t122, %s_y_51)
+                    %_t123 = call im_v8_dos(e[3:u64<wrap>], e[4:u64<wrap>])
+                    %s_y_53 = store<A>(%_t3, 2:u64<wrap>, %_t123, %s_y_52)
+                    %_t124 = call im_v8_tres(e[3:u64<wrap>], e[4:u64<wrap>], e[5:u64<wrap>])
+                    %s_y_54 = store<A>(%_t3, 3:u64<wrap>, %_t124, %s_y_53)
+                    %_t125 = call im_v8_dos(e[2:u64<wrap>], e[3:u64<wrap>])
+                    %s_y_55 = store<A>(%_t6, 2:u64<wrap>, %_t125, %s_y_54)
+                    %_t126 = call im_v8_tres(e[2:u64<wrap>], e[3:u64<wrap>], e[4:u64<wrap>])
+                    %s_y_56 = store<A>(%_t6, 3:u64<wrap>, %_t126, %s_y_55)
+                    %_t127 = call im_v8_dos(e[1:u64<wrap>], e[2:u64<wrap>])
+                    %s_y_57 = store<A>(%_t9, 2:u64<wrap>, %_t127, %s_y_56)
+                    %_t128 = call im_v8_tres(e[1:u64<wrap>], e[2:u64<wrap>], e[3:u64<wrap>])
+                    %s_y_58 = store<A>(%_t9, 3:u64<wrap>, %_t128, %s_y_57)
+                    yield %s_y_58
+                  }, else = {
+                    ; Hacia arriba, por la izquierda.
+                    %g = call im_v8_dos(e[2:u64<wrap>], e[1:u64<wrap>])
+                    %h = call im_v8_tres(e[2:u64<wrap>], e[1:u64<wrap>], e[0:u64<wrap>])
+                    %i = call im_v8_dos(e[1:u64<wrap>], e[0:u64<wrap>])
+                    %j = call im_v8_tres(e[1:u64<wrap>], e[0:u64<wrap>], e[0:u64<wrap>])
+                    %_t133 = call im_v8_dos(e[3:u64<wrap>], e[2:u64<wrap>])
+                    %s_y_59 = store<A>(%_t1, 0:u64<wrap>, %_t133, s_y)
+                    %_t134 = call im_v8_tres(e[3:u64<wrap>], e[2:u64<wrap>], e[1:u64<wrap>])
+                    %s_y_60 = store<A>(%_t1, 1:u64<wrap>, %_t134, %s_y_59)
+                    %s_y_61 = store<A>(%_t1, 2:u64<wrap>, %g, %s_y_60)
+                    %s_y_62 = store<A>(%_t1, 3:u64<wrap>, %h, %s_y_61)
+                    %s_y_63 = store<A>(%_t3, 0:u64<wrap>, %g, %s_y_62)
+                    %s_y_64 = store<A>(%_t3, 1:u64<wrap>, %h, %s_y_63)
+                    %s_y_65 = store<A>(%_t3, 2:u64<wrap>, %i, %s_y_64)
+                    %s_y_66 = store<A>(%_t3, 3:u64<wrap>, %j, %s_y_65)
+                    %s_y_67 = store<A>(%_t6, 0:u64<wrap>, %i, %s_y_66)
+                    %s_y_68 = store<A>(%_t6, 1:u64<wrap>, %j, %s_y_67)
+                    %s_y_69 = store<A>(%_t6, 2:u64<wrap>, e[0:u64<wrap>], %s_y_68)
+                    %s_y_70 = store<A>(%_t6, 3:u64<wrap>, e[0:u64<wrap>], %s_y_69)
+                    %_t135 = u64.mul<wrap>(3:u64<wrap>, s)
+                    %_t136 = u64.add<wrap>(o, %_t135)
+                    %_t137 = slice.sub(y, %_t136, 4:u64<wrap>)
+                    %s_y_71 = call im_llena<A>(%_t137, e[0:u64<wrap>], %s_y_70)
+                    yield %s_y_71
+                  })
+                  yield %s_y_72
+                })
+                yield %s_y_73
+              })
+              yield %s_y_74
+            })
+            yield %s_y_75
+          })
+          yield %s_y_76
+        })
+        yield %s_y_77
+      })
+      yield %s_y_78
+    })
+    yield %s_y_79
+  })
+  return (%s_y_80)
+}
+
+; ----- El filtro de los bordes -----
+fn im_v8_s1(a: i16<wrap>) -> (r: i16<wrap>)
+{
+  hint.inline()
+  %_t1 = i16.sub<wrap>(0:i16<wrap>, 128:i16<wrap>)
+  %_t2 = i16.max(a, %_t1)
+  %_t3 = i16.min(%_t2, 127:i16<wrap>)
+  return (%_t3)
+}
+
+fn im_v8_s2(a: i16<wrap>) -> (r: i16<wrap>)
+{
+  hint.inline()
+  %_t1 = i16.sub<wrap>(0:i16<wrap>, 16:i16<wrap>)
+  %_t2 = i16.max(a, %_t1)
+  %_t3 = i16.min(%_t2, 15:i16<wrap>)
+  return (%_t3)
+}
+
+fn im_v8_u8(a: i16<wrap>) -> (r: u8<wrap>)
+{
+  hint.inline()
+  %_t1 = i16.max(a, 0:i16<wrap>)
+  %_t2 = i16.min(%_t1, 255:i16<wrap>)
+  %_t3 = cast<u8<wrap>>(%_t2)
+  return (%_t3)
+}
+
+; Suaviza 16 puntos de un borde a la vez, sin saltos. `t` son ocho filas de 16: los cuatro píxeles de cada lado, de fuera adentro y de
+; dentro afuera. `clase`: 0 el filtro sencillo, 1 el de entre cuadros y 2 el de dentro.
+fn im_v8_borde<A>(t: slice<A, mut, u8<wrap>>, lim: i32<wrap>, ilim: i32<wrap>, hev: i32<wrap>, clase: u64<wrap>, s_t: st<A>) -> (s_t': st<A>)
+where len(t) == 128
+{
+  %_t1 = slice.sub(t, 0:u64<wrap>, 16:u64<wrap>)
+  %_t2 = slice.sub(t, 16:u64<wrap>, 16:u64<wrap>)
+  %_t3 = slice.sub(t, 32:u64<wrap>, 16:u64<wrap>)
+  %_t4 = slice.sub(t, 48:u64<wrap>, 16:u64<wrap>)
+  %_t5 = slice.sub(t, 64:u64<wrap>, 16:u64<wrap>)
+  %_t6 = slice.sub(t, 80:u64<wrap>, 16:u64<wrap>)
+  %_t7 = slice.sub(t, 96:u64<wrap>, 16:u64<wrap>)
+  %_t8 = slice.sub(t, 112:u64<wrap>, 16:u64<wrap>)
+  %_t9 = i32.mul<wrap>(2:i32<wrap>, lim)
+  %_t10 = i32.add<wrap>(%_t9, 1:i32<wrap>)
+  %tope = cast<i16<wrap>>(%_t10)
+  %den = cast<i16<wrap>>(ilim)
+  %alto = cast<i16<wrap>>(hev)
+  %_t14 = u64.eq(clase, 0:u64<wrap>)
+  %s_t_40 = gamma(%_t14, then = {
+    %s_t_1 = theta_while(max = 16:u64<wrap>, init = s_t) |%k, %s_t_2| {
+      (%_t15, %s_t_3) = load<A>(%_t3, %k, %s_t_2)
+      %a = cast<i16<wrap>>(%_t15)
+      (%_t17, %s_t_4) = load<A>(%_t4, %k, %s_t_3)
+      %b = cast<i16<wrap>>(%_t17)
+      (%_t19, %s_t_5) = load<A>(%_t5, %k, %s_t_4)
+      %c = cast<i16<wrap>>(%_t19)
+      (%_t21, %s_t_6) = load<A>(%_t6, %k, %s_t_5)
+      %d = cast<i16<wrap>>(%_t21)
+      %_t23 = i16.sub<wrap>(%c, %b)
+      %_t24 = i16.mul<wrap>(3:i16<wrap>, %_t23)
+      %_t25 = i16.sub<wrap>(%a, %d)
+      %_t26 = call im_v8_s1(%_t25)
+      %v = i16.add<wrap>(%_t24, %_t26)
+      %_t28 = i16.sub<wrap>(%b, %c)
+      %_t29 = i16.abs<wrap>(%_t28)
+      %_t30 = i16.mul<wrap>(4:i16<wrap>, %_t29)
+      %_t31 = i16.sub<wrap>(%a, %d)
+      %_t32 = i16.abs<wrap>(%_t31)
+      %_t33 = i16.add<wrap>(%_t30, %_t32)
+      %si = i16.le(%_t33, %tope)
+      %_t38 = gamma(%si, then = {
+        %_t35 = i16.add<wrap>(%v, 3:i16<wrap>)
+        %_t36 = i16.shr<wrap>(%_t35, 3:i16<wrap>)
+        %_t37 = call im_v8_s2(%_t36)
+        yield %_t37
+      }, else = {
+        yield 0:i16<wrap>
+      })
+      %_t39 = i16.add<wrap>(%b, %_t38)
+      %_t40 = call im_v8_u8(%_t39)
+      %s_t_7 = store<A>(%_t4, %k, %_t40, %s_t_6)
+      %_t44 = gamma(%si, then = {
+        %_t41 = i16.add<wrap>(%v, 4:i16<wrap>)
+        %_t42 = i16.shr<wrap>(%_t41, 3:i16<wrap>)
+        %_t43 = call im_v8_s2(%_t42)
+        yield %_t43
+      }, else = {
+        yield 0:i16<wrap>
+      })
+      %_t45 = i16.sub<wrap>(%c, %_t44)
+      %_t46 = call im_v8_u8(%_t45)
+      %s_t_8 = store<A>(%_t5, %k, %_t46, %s_t_7)
+      yield (continue = true, %s_t_8)
+    }
+    yield %s_t_1
+  }, else = {
+    %_t47 = u64.eq(clase, 2:u64<wrap>)
+    %s_t_39 = gamma(%_t47, then = {
+      %s_t_9 = theta_while(max = 16:u64<wrap>, init = s_t) |%k_1, %s_t_10| {
+        (%_t48, %s_t_11) = load<A>(%_t3, %k_1, %s_t_10)
+        %a_1 = cast<i16<wrap>>(%_t48)
+        (%_t50, %s_t_12) = load<A>(%_t4, %k_1, %s_t_11)
+        %b_1 = cast<i16<wrap>>(%_t50)
+        (%_t52, %s_t_13) = load<A>(%_t5, %k_1, %s_t_12)
+        %c_1 = cast<i16<wrap>>(%_t52)
+        (%_t54, %s_t_14) = load<A>(%_t6, %k_1, %s_t_13)
+        %d_1 = cast<i16<wrap>>(%_t54)
+        (%_t56, %s_t_15) = load<A>(%_t2, %k_1, %s_t_14)
+        %p = cast<i16<wrap>>(%_t56)
+        (%_t58, %s_t_16) = load<A>(%_t7, %k_1, %s_t_15)
+        %q = cast<i16<wrap>>(%_t58)
+        (%_t60, %s_t_17) = load<A>(%_t1, %k_1, %s_t_16)
+        %_t61 = cast<i16<wrap>>(%_t60)
+        %_t62 = i16.sub<wrap>(%_t61, %p)
+        %_t63 = i16.abs<wrap>(%_t62)
+        %_t64 = i16.sub<wrap>(%p, %a_1)
+        %_t65 = i16.abs<wrap>(%_t64)
+        %_t66 = i16.max(%_t63, %_t65)
+        (%_t67, %s_t_18) = load<A>(%_t8, %k_1, %s_t_17)
+        %_t68 = cast<i16<wrap>>(%_t67)
+        %_t69 = i16.sub<wrap>(%_t68, %q)
+        %_t70 = i16.abs<wrap>(%_t69)
+        %_t71 = i16.sub<wrap>(%q, %d_1)
+        %_t72 = i16.abs<wrap>(%_t71)
+        %_t73 = i16.max(%_t70, %_t72)
+        %m = i16.max(%_t66, %_t73)
+        %_t75 = i16.sub<wrap>(%a_1, %b_1)
+        %_t76 = i16.abs<wrap>(%_t75)
+        %_t77 = i16.sub<wrap>(%d_1, %c_1)
+        %_t78 = i16.abs<wrap>(%_t77)
+        %f = i16.max(%_t76, %_t78)
+        %_t80 = i16.sub<wrap>(%b_1, %c_1)
+        %_t81 = i16.abs<wrap>(%_t80)
+        %_t82 = i16.mul<wrap>(4:i16<wrap>, %_t81)
+        %_t83 = i16.sub<wrap>(%a_1, %d_1)
+        %_t84 = i16.abs<wrap>(%_t83)
+        %_t85 = i16.add<wrap>(%_t82, %_t84)
+        %_t86 = i16.le(%_t85, %tope)
+        %_t87 = i16.max(%m, %f)
+        %_t88 = i16.le(%_t87, %den)
+        %si_1 = bool.and(%_t86, %_t88)
+        %_t90 = i16.sub<wrap>(%c_1, %b_1)
+        %_t91 = i16.mul<wrap>(3:i16<wrap>, %_t90)
+        %_t92 = i16.gt(%f, %alto)
+        %_t95 = gamma(%_t92, then = {
+          %_t93 = i16.sub<wrap>(%a_1, %d_1)
+          %_t94 = call im_v8_s1(%_t93)
+          yield %_t94
+        }, else = {
+          yield 0:i16<wrap>
+        })
+        %v_1 = i16.add<wrap>(%_t91, %_t95)
+        %_t100 = gamma(%si_1, then = {
+          %_t97 = i16.add<wrap>(%v_1, 4:i16<wrap>)
+          %_t98 = i16.shr<wrap>(%_t97, 3:i16<wrap>)
+          %_t99 = call im_v8_s2(%_t98)
+          yield %_t99
+        }, else = {
+          yield 0:i16<wrap>
+        })
+        %_t101 = i16.gt(%f, %alto)
+        %_t102 = i16.add<wrap>(%_t100, 1:i16<wrap>)
+        %_t103 = i16.shr<wrap>(%_t102, 1:i16<wrap>)
+        %z = select(%_t101, 0:i16<wrap>, %_t103)
+        %_t105 = i16.add<wrap>(%a_1, %z)
+        %_t106 = call im_v8_u8(%_t105)
+        %s_t_19 = store<A>(%_t3, %k_1, %_t106, %s_t_18)
+        %_t110 = gamma(%si_1, then = {
+          %_t107 = i16.add<wrap>(%v_1, 3:i16<wrap>)
+          %_t108 = i16.shr<wrap>(%_t107, 3:i16<wrap>)
+          %_t109 = call im_v8_s2(%_t108)
+          yield %_t109
+        }, else = {
+          yield 0:i16<wrap>
+        })
+        %_t111 = i16.add<wrap>(%b_1, %_t110)
+        %_t112 = call im_v8_u8(%_t111)
+        %s_t_20 = store<A>(%_t4, %k_1, %_t112, %s_t_19)
+        %_t113 = i16.sub<wrap>(%c_1, %_t100)
+        %_t114 = call im_v8_u8(%_t113)
+        %s_t_21 = store<A>(%_t5, %k_1, %_t114, %s_t_20)
+        %_t115 = i16.sub<wrap>(%d_1, %z)
+        %_t116 = call im_v8_u8(%_t115)
+        %s_t_22 = store<A>(%_t6, %k_1, %_t116, %s_t_21)
+        yield (continue = true, %s_t_22)
+      }
+      yield %s_t_9
+    }, else = {
+      %s_t_23 = theta_while(max = 16:u64<wrap>, init = s_t) |%k_2, %s_t_24| {
+        (%_t117, %s_t_25) = load<A>(%_t3, %k_2, %s_t_24)
+        %a_2 = cast<i16<wrap>>(%_t117)
+        (%_t119, %s_t_26) = load<A>(%_t4, %k_2, %s_t_25)
+        %b_2 = cast<i16<wrap>>(%_t119)
+        (%_t121, %s_t_27) = load<A>(%_t5, %k_2, %s_t_26)
+        %c_2 = cast<i16<wrap>>(%_t121)
+        (%_t123, %s_t_28) = load<A>(%_t6, %k_2, %s_t_27)
+        %d_2 = cast<i16<wrap>>(%_t123)
+        (%_t125, %s_t_29) = load<A>(%_t2, %k_2, %s_t_28)
+        %p_1 = cast<i16<wrap>>(%_t125)
+        (%_t127, %s_t_30) = load<A>(%_t7, %k_2, %s_t_29)
+        %q_1 = cast<i16<wrap>>(%_t127)
+        (%_t129, %s_t_31) = load<A>(%_t1, %k_2, %s_t_30)
+        %_t130 = cast<i16<wrap>>(%_t129)
+        %_t131 = i16.sub<wrap>(%_t130, %p_1)
+        %_t132 = i16.abs<wrap>(%_t131)
+        %_t133 = i16.sub<wrap>(%p_1, %a_2)
+        %_t134 = i16.abs<wrap>(%_t133)
+        %_t135 = i16.max(%_t132, %_t134)
+        (%_t136, %s_t_32) = load<A>(%_t8, %k_2, %s_t_31)
+        %_t137 = cast<i16<wrap>>(%_t136)
+        %_t138 = i16.sub<wrap>(%_t137, %q_1)
+        %_t139 = i16.abs<wrap>(%_t138)
+        %_t140 = i16.sub<wrap>(%q_1, %d_2)
+        %_t141 = i16.abs<wrap>(%_t140)
+        %_t142 = i16.max(%_t139, %_t141)
+        %m_1 = i16.max(%_t135, %_t142)
+        %_t144 = i16.sub<wrap>(%a_2, %b_2)
+        %_t145 = i16.abs<wrap>(%_t144)
+        %_t146 = i16.sub<wrap>(%d_2, %c_2)
+        %_t147 = i16.abs<wrap>(%_t146)
+        %f_1 = i16.max(%_t145, %_t147)
+        %_t149 = i16.sub<wrap>(%b_2, %c_2)
+        %_t150 = i16.abs<wrap>(%_t149)
+        %_t151 = i16.mul<wrap>(4:i16<wrap>, %_t150)
+        %_t152 = i16.sub<wrap>(%a_2, %d_2)
+        %_t153 = i16.abs<wrap>(%_t152)
+        %_t154 = i16.add<wrap>(%_t151, %_t153)
+        %_t155 = i16.le(%_t154, %tope)
+        %_t156 = i16.max(%m_1, %f_1)
+        %_t157 = i16.le(%_t156, %den)
+        %si_2 = bool.and(%_t155, %_t157)
+        %_t159 = i16.sub<wrap>(%c_2, %b_2)
+        %_t160 = i16.mul<wrap>(3:i16<wrap>, %_t159)
+        %_t161 = i16.sub<wrap>(%a_2, %d_2)
+        %_t162 = call im_v8_s1(%_t161)
+        %v_2 = i16.add<wrap>(%_t160, %_t162)
+        %_t164 = i16.le(%f_1, %alto)
+        %_t165 = bool.and(%si_2, %_t164)
+        %_t167 = gamma(%_t165, then = {
+          %_t166 = call im_v8_s1(%v_2)
+          yield %_t166
+        }, else = {
+          yield 0:i16<wrap>
+        })
+        %_t168 = i16.gt(%f_1, %alto)
+        %ab = bool.and(%si_2, %_t168)
+        %_t170 = i16.mul<wrap>(27:i16<wrap>, %_t167)
+        %_t171 = i16.add<wrap>(%_t170, 63:i16<wrap>)
+        %x = i16.shr<wrap>(%_t171, 7:i16<wrap>)
+        %_t173 = i16.mul<wrap>(18:i16<wrap>, %_t167)
+        %_t174 = i16.add<wrap>(%_t173, 63:i16<wrap>)
+        %y = i16.shr<wrap>(%_t174, 7:i16<wrap>)
+        %_t176 = i16.mul<wrap>(9:i16<wrap>, %_t167)
+        %_t177 = i16.add<wrap>(%_t176, 63:i16<wrap>)
+        %z_1 = i16.shr<wrap>(%_t177, 7:i16<wrap>)
+        %_t179 = i16.add<wrap>(%p_1, %z_1)
+        %_t180 = call im_v8_u8(%_t179)
+        %s_t_33 = store<A>(%_t2, %k_2, %_t180, %s_t_32)
+        %_t181 = i16.add<wrap>(%a_2, %y)
+        %_t182 = call im_v8_u8(%_t181)
+        %s_t_34 = store<A>(%_t3, %k_2, %_t182, %s_t_33)
+        %_t186 = gamma(%ab, then = {
+          %_t183 = i16.add<wrap>(%v_2, 3:i16<wrap>)
+          %_t184 = i16.shr<wrap>(%_t183, 3:i16<wrap>)
+          %_t185 = call im_v8_s2(%_t184)
+          yield %_t185
+        }, else = {
+          yield %x
+        })
+        %_t187 = i16.add<wrap>(%b_2, %_t186)
+        %_t188 = call im_v8_u8(%_t187)
+        %s_t_35 = store<A>(%_t4, %k_2, %_t188, %s_t_34)
+        %_t192 = gamma(%ab, then = {
+          %_t189 = i16.add<wrap>(%v_2, 4:i16<wrap>)
+          %_t190 = i16.shr<wrap>(%_t189, 3:i16<wrap>)
+          %_t191 = call im_v8_s2(%_t190)
+          yield %_t191
+        }, else = {
+          yield %x
+        })
+        %_t193 = i16.sub<wrap>(%c_2, %_t192)
+        %_t194 = call im_v8_u8(%_t193)
+        %s_t_36 = store<A>(%_t5, %k_2, %_t194, %s_t_35)
+        %_t195 = i16.sub<wrap>(%d_2, %y)
+        %_t196 = call im_v8_u8(%_t195)
+        %s_t_37 = store<A>(%_t6, %k_2, %_t196, %s_t_36)
+        %_t197 = i16.sub<wrap>(%q_1, %z_1)
+        %_t198 = call im_v8_u8(%_t197)
+        %s_t_38 = store<A>(%_t7, %k_2, %_t198, %s_t_37)
+        yield (continue = true, %s_t_38)
+      }
+      yield %s_t_23
+    })
+    yield %s_t_39
+  })
+  return (%s_t_40)
+}
+
+; Lleva a `t`, a partir de su columna `e`, ocho puntos de un borde: `tumbado` si va a lo ancho.
+fn im_v8_trae<A, B>(y: slice<A, shr, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, e: u64<wrap>, tumbado: bool, t: slice<B, mut, u8<wrap>>, s_t: st<B>) -> (s_t': st<B>)
+where disjoint(A, B), len(t) == 128
+{
+  hint.inline()
+  %s_t_1 = theta_while(max = 8:u64<wrap>, init = s_t) |%k, %s_t_2| {
+    %s_t_9 = gamma(tumbado, then = {
+      %_t1 = u64.mul<wrap>(%k, s)
+      %_t2 = u64.add<wrap>(o, %_t1)
+      %_t3 = u64.mul<wrap>(4:u64<wrap>, s)
+      %_t4 = u64.sub<wrap>(%_t2, %_t3)
+      %_t5 = slice.sub(y, %_t4, 8:u64<wrap>)
+      %_t6 = u64.mul<wrap>(%k, 16:u64<wrap>)
+      %_t7 = u64.add<wrap>(%_t6, e)
+      %_t8 = slice.sub(t, %_t7, 8:u64<wrap>)
+      %s_t_3 = theta_while(max = 8:u64<wrap>, init = %s_t_2) |%k_1, %s_t_4| {
+        %s_t_5 = store<B>(%_t8, %k_1, %_t5[%k_1], %s_t_4)
+        yield (continue = true, %s_t_5)
+      }
+      yield %s_t_3
+    }, else = {
+      %_t9 = u64.mul<wrap>(%k, s)
+      %_t10 = u64.add<wrap>(o, %_t9)
+      %_t11 = u64.sub<wrap>(%_t10, 4:u64<wrap>)
+      %_t12 = slice.sub(y, %_t11, 8:u64<wrap>)
+      %_t13 = u64.add<wrap>(e, %k)
+      %_t14 = slice.sub(t, %_t13, 113:u64<wrap>)
+      %s_t_6 = theta_while(max = 8:u64<wrap>, init = %s_t_2) |%k_2, %s_t_7| {
+        %_t15 = u64.mul<wrap>(%k_2, 16:u64<wrap>)
+        %s_t_8 = store<B>(%_t14, %_t15, %_t12[%k_2], %s_t_7)
+        yield (continue = true, %s_t_8)
+      }
+      yield %s_t_6
+    })
+    yield (continue = true, %s_t_9)
+  }
+  return (%s_t_1)
+}
+
+fn im_v8_deja<A, B>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, e: u64<wrap>, tumbado: bool, t: slice<B, shr, u8<wrap>>, s_y: st<A>) -> (s_y': st<A>)
+where disjoint(A, B), len(t) == 128
+{
+  hint.inline()
+  %s_y_1 = theta_while(max = 8:u64<wrap>, init = s_y) |%k, %s_y_2| {
+    %s_y_9 = gamma(tumbado, then = {
+      %_t1 = u64.mul<wrap>(%k, s)
+      %_t2 = u64.add<wrap>(o, %_t1)
+      %_t3 = u64.mul<wrap>(4:u64<wrap>, s)
+      %_t4 = u64.sub<wrap>(%_t2, %_t3)
+      %_t5 = slice.sub(y, %_t4, 8:u64<wrap>)
+      %_t6 = u64.mul<wrap>(%k, 16:u64<wrap>)
+      %_t7 = u64.add<wrap>(%_t6, e)
+      %_t8 = slice.sub(t, %_t7, 8:u64<wrap>)
+      %s_y_3 = theta_while(max = 8:u64<wrap>, init = %s_y_2) |%k_1, %s_y_4| {
+        %s_y_5 = store<A>(%_t5, %k_1, %_t8[%k_1], %s_y_4)
+        yield (continue = true, %s_y_5)
+      }
+      yield %s_y_3
+    }, else = {
+      %_t9 = u64.mul<wrap>(%k, s)
+      %_t10 = u64.add<wrap>(o, %_t9)
+      %_t11 = u64.sub<wrap>(%_t10, 4:u64<wrap>)
+      %_t12 = slice.sub(y, %_t11, 8:u64<wrap>)
+      %_t13 = u64.add<wrap>(e, %k)
+      %_t14 = slice.sub(t, %_t13, 113:u64<wrap>)
+      %_t15 = u64.max(1:u64<wrap>, 7:u64<wrap>)
+      %_t16 = u64.sub<wrap>(%_t15, 1:u64<wrap>)
+      %s_y_6 = theta_while(max = %_t16, init = %s_y_2) |%k_2, %s_y_7| {
+        %i = u64.add<wrap>(1:u64<wrap>, %k_2)
+        %_t17 = u64.mul<wrap>(%i, 16:u64<wrap>)
+        %s_y_8 = store<A>(%_t12, %i, %_t14[%_t17], %s_y_7)
+        yield (continue = true, %s_y_8)
+      }
+      yield %s_y_6
+    })
+    yield (continue = true, %s_y_9)
+  }
+  return (%s_y_1)
+}
+
+; Un borde de la luma, o el mismo de los dos cromas.
+fn im_v8_luma<A, B>(y: slice<A, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, tumbado: bool, lim: i32<wrap>, ilim: i32<wrap>, hev: i32<wrap>, clase: u64<wrap>, t: slice<B, mut, u8<wrap>>, s_y: st<A>, s_t: st<B>) -> (s_y': st<A>, s_t': st<B>)
+where disjoint(A, B), len(t) == 128
+{
+  (%s_t_1, %s_y_1) = call im_v8_trae<A, B>(y, o, s, 0:u64<wrap>, tumbado, t, s_t) lend(s_y)
+  %_t1 = u64.add<wrap>(o, 8:u64<wrap>)
+  %_t2 = u64.mul<wrap>(8:u64<wrap>, s)
+  %_t3 = u64.add<wrap>(o, %_t2)
+  %_t4 = select(tumbado, %_t1, %_t3)
+  (%s_t_2, %s_y_2) = call im_v8_trae<A, B>(y, %_t4, s, 8:u64<wrap>, tumbado, t, %s_t_1) lend(%s_y_1)
+  %s_t_3 = call im_v8_borde<B>(t, lim, ilim, hev, clase, %s_t_2)
+  (%s_y_3, %s_t_4) = call im_v8_deja<A, B>(y, o, s, 0:u64<wrap>, tumbado, t, %s_y_2) lend(%s_t_3)
+  %_t5 = u64.add<wrap>(o, 8:u64<wrap>)
+  %_t6 = u64.mul<wrap>(8:u64<wrap>, s)
+  %_t7 = u64.add<wrap>(o, %_t6)
+  %_t8 = select(tumbado, %_t5, %_t7)
+  (%s_y_4, %s_t_5) = call im_v8_deja<A, B>(y, %_t8, s, 8:u64<wrap>, tumbado, t, %s_y_3) lend(%s_t_4)
+  return (%s_y_4, %s_t_5)
+}
+
+fn im_v8_croma<A, B, C>(u: slice<A, mut, u8<wrap>>, v: slice<B, mut, u8<wrap>>, o: u64<wrap>, s: u64<wrap>, tumbado: bool, lim: i32<wrap>, ilim: i32<wrap>, hev: i32<wrap>, clase: u64<wrap>, t: slice<C, mut, u8<wrap>>, s_u: st<A>, s_v: st<B>, s_t: st<C>) -> (s_u': st<A>, s_v': st<B>, s_t': st<C>)
+where disjoint(A, B, C), len(t) == 128
+{
+  (%s_t_1, %s_u_1) = call im_v8_trae<A, C>(u, o, s, 0:u64<wrap>, tumbado, t, s_t) lend(s_u)
+  (%s_t_2, %s_v_1) = call im_v8_trae<B, C>(v, o, s, 8:u64<wrap>, tumbado, t, %s_t_1) lend(s_v)
+  %s_t_3 = call im_v8_borde<C>(t, lim, ilim, hev, clase, %s_t_2)
+  (%s_u_2, %s_t_4) = call im_v8_deja<A, C>(u, o, s, 0:u64<wrap>, tumbado, t, %s_u_1) lend(%s_t_3)
+  (%s_v_2, %s_t_5) = call im_v8_deja<B, C>(v, o, s, 8:u64<wrap>, tumbado, t, %s_v_1) lend(%s_t_4)
+  return (%s_u_2, %s_v_2, %s_t_5)
+}
+
+fn im_v8_c6(v: i32<wrap>) -> (r: u8<wrap>)
+{
+  hint.inline()
+  %_t1 = i32.shr<wrap>(v, 6:i32<wrap>)
+  %_t2 = i32.max(%_t1, 0:i32<wrap>)
+  %_t3 = i32.min(%_t2, 255:i32<wrap>)
+  %_t4 = cast<u8<wrap>>(%_t3)
+  return (%_t4)
+}
+
+; Una fila a RGB.
+fn im_v8_rgb<A, B, C, D>(l: slice<A, shr, u8<wrap>>, u: slice<B, shr, u8<wrap>>, v: slice<C, shr, u8<wrap>>, y: slice<D, mut, u8<wrap>>, w: u64<wrap>, s_y: st<D>) -> (s_y': st<D>)
+where disjoint(A, D), disjoint(B, D), disjoint(C, D)
+{
+  %_t1 = slice.sub(l, 0:u64<wrap>, w)
+  %_t2 = slice.sub(u, 0:u64<wrap>, w)
+  %_t3 = slice.sub(v, 0:u64<wrap>, w)
+  %_t4 = u64.mul<wrap>(w, 3:u64<wrap>)
+  %_t5 = slice.sub(y, 0:u64<wrap>, %_t4)
+  %s_y_1 = theta_while(max = w, init = s_y) |%k, %s_y_2| {
+    %_t6 = cast<i32<wrap>>(%_t1[%k])
+    %_t7 = i32.mul<wrap>(%_t6, 19077:i32<wrap>)
+    %k_1 = i32.shr<wrap>(%_t7, 8:i32<wrap>)
+    %d = cast<i32<wrap>>(%_t2[%k])
+    %e = cast<i32<wrap>>(%_t3[%k])
+    %_t11 = u64.mul<wrap>(%k, 3:u64<wrap>)
+    %_t12 = i32.mul<wrap>(%e, 26149:i32<wrap>)
+    %_t13 = i32.shr<wrap>(%_t12, 8:i32<wrap>)
+    %_t14 = i32.add<wrap>(%k_1, %_t13)
+    %_t15 = i32.sub<wrap>(%_t14, 14234:i32<wrap>)
+    %_t16 = call im_v8_c6(%_t15)
+    %s_y_3 = store<D>(%_t5, %_t11, %_t16, %s_y_2)
+    %_t17 = u64.mul<wrap>(%k, 3:u64<wrap>)
+    %_t18 = u64.add<wrap>(%_t17, 1:u64<wrap>)
+    %_t19 = i32.mul<wrap>(%d, 6419:i32<wrap>)
+    %_t20 = i32.shr<wrap>(%_t19, 8:i32<wrap>)
+    %_t21 = i32.sub<wrap>(%k_1, %_t20)
+    %_t22 = i32.mul<wrap>(%e, 13320:i32<wrap>)
+    %_t23 = i32.shr<wrap>(%_t22, 8:i32<wrap>)
+    %_t24 = i32.sub<wrap>(%_t21, %_t23)
+    %_t25 = i32.add<wrap>(%_t24, 8708:i32<wrap>)
+    %_t26 = call im_v8_c6(%_t25)
+    %s_y_4 = store<D>(%_t5, %_t18, %_t26, %s_y_3)
+    %_t27 = u64.mul<wrap>(%k, 3:u64<wrap>)
+    %_t28 = u64.add<wrap>(%_t27, 2:u64<wrap>)
+    %_t29 = i32.mul<wrap>(%d, 33050:i32<wrap>)
+    %_t30 = i32.shr<wrap>(%_t29, 8:i32<wrap>)
+    %_t31 = i32.add<wrap>(%k_1, %_t30)
+    %_t32 = i32.sub<wrap>(%_t31, 17685:i32<wrap>)
+    %_t33 = call im_v8_c6(%_t32)
+    %s_y_5 = store<D>(%_t5, %_t28, %_t33, %s_y_4)
+    yield (continue = true, %s_y_5)
+  }
+  return (%s_y_1)
+}
+
+; Una fila de croma a todo lo ancho. `c` es la fila más cercana y `d` la otra.
+fn im_v8_sube<A, B, C>(c: slice<A, shr, u8<wrap>>, d: slice<B, shr, u8<wrap>>, w: u64<wrap>, y: slice<C, mut, u8<wrap>>, s_y: st<C>) -> (s_y': st<C>)
+where disjoint(A, C), disjoint(B, C)
+{
+  %_t1 = u64.add<wrap>(w, 1:u64<wrap>)
+  %n = u64.shr<wrap>(%_t1, 1:u64<wrap>)
+  %_t3 = slice.sub(c, 0:u64<wrap>, %n)
+  %_t4 = slice.sub(d, 0:u64<wrap>, %n)
+  %_t5 = cast<u32<wrap>>(%_t3[0:u64<wrap>])
+  %_t6 = u32.mul<wrap>(3:u32<wrap>, %_t5)
+  %_t7 = cast<u32<wrap>>(%_t4[0:u64<wrap>])
+  %_t8 = u32.add<wrap>(%_t6, %_t7)
+  %_t9 = u32.add<wrap>(%_t8, 2:u32<wrap>)
+  %_t10 = u32.shr<wrap>(%_t9, 2:u32<wrap>)
+  %_t11 = cast<u8<wrap>>(%_t10)
+  %s_y_1 = store<C>(y, 0:u64<wrap>, %_t11, s_y)
+  %_t12 = u64.mul<wrap>(2:u64<wrap>, %n)
+  %_t13 = slice.sub(y, 1:u64<wrap>, %_t12)
+  %_t14 = u64.sub<wrap>(%n, 1:u64<wrap>)
+  %s_y_2 = theta_while(max = %_t14, init = %s_y_1) |%k, %s_y_3| {
+    %l = cast<u32<wrap>>(%_t3[%k])
+    %_t16 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %r = cast<u32<wrap>>(%_t3[%_t16])
+    %m = cast<u32<wrap>>(%_t4[%k])
+    %_t19 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %s = cast<u32<wrap>>(%_t4[%_t19])
+    %_t21 = u32.add<wrap>(%l, %r)
+    %_t22 = u32.add<wrap>(%_t21, %m)
+    %_t23 = u32.add<wrap>(%_t22, %s)
+    %t = u32.add<wrap>(%_t23, 8:u32<wrap>)
+    %_t25 = u64.mul<wrap>(%k, 2:u64<wrap>)
+    %_t26 = u32.add<wrap>(%r, %m)
+    %_t27 = u32.mul<wrap>(2:u32<wrap>, %_t26)
+    %_t28 = u32.add<wrap>(%t, %_t27)
+    %_t29 = u32.shr<wrap>(%_t28, 3:u32<wrap>)
+    %_t30 = u32.add<wrap>(%_t29, %l)
+    %_t31 = u32.shr<wrap>(%_t30, 1:u32<wrap>)
+    %_t32 = cast<u8<wrap>>(%_t31)
+    %s_y_4 = store<C>(%_t13, %_t25, %_t32, %s_y_3)
+    %_t33 = u64.mul<wrap>(%k, 2:u64<wrap>)
+    %_t34 = u64.add<wrap>(%_t33, 1:u64<wrap>)
+    %_t35 = u32.add<wrap>(%l, %s)
+    %_t36 = u32.mul<wrap>(2:u32<wrap>, %_t35)
+    %_t37 = u32.add<wrap>(%t, %_t36)
+    %_t38 = u32.shr<wrap>(%_t37, 3:u32<wrap>)
+    %_t39 = u32.add<wrap>(%_t38, %r)
+    %_t40 = u32.shr<wrap>(%_t39, 1:u32<wrap>)
+    %_t41 = cast<u8<wrap>>(%_t40)
+    %s_y_5 = store<C>(%_t13, %_t34, %_t41, %s_y_4)
+    yield (continue = true, %s_y_5)
+  }
+  %_t42 = u64.and(w, 1:u64<wrap>)
+  %_t43 = u64.eq(%_t42, 0:u64<wrap>)
+  %s_y_7 = gamma(%_t43, then = {
+    %_t44 = u64.sub<wrap>(w, 1:u64<wrap>)
+    %_t45 = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %_t46 = cast<u32<wrap>>(%_t3[%_t45])
+    %_t47 = u32.mul<wrap>(3:u32<wrap>, %_t46)
+    %_t48 = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %_t49 = cast<u32<wrap>>(%_t4[%_t48])
+    %_t50 = u32.add<wrap>(%_t47, %_t49)
+    %_t51 = u32.add<wrap>(%_t50, 2:u32<wrap>)
+    %_t52 = u32.shr<wrap>(%_t51, 2:u32<wrap>)
+    %_t53 = cast<u8<wrap>>(%_t52)
+    %s_y_6 = store<C>(y, %_t44, %_t53, %s_y_2)
+    yield %s_y_6
+  }, else = {
+    yield %s_y_2
+  })
+  return (%s_y_7)
+}
+
+; `x`: el flujo de VP8, con 24 ceros detrás de sus `n` bytes.
+fn im_v8<A, B>(x: slice<A, shr, u8<wrap>>, n: u64<wrap>, w: u64<wrap>, h: u64<wrap>, out: slice<B, mut, u8<wrap>>, s_out: st<B>, mundo: st<world>) -> (r: bool, s_out': st<B>, mundo': st<world>)
+where disjoint(A, B)
+{
+  (%tb, %s_tb) = region.alloc<TA>(3520:u64<wrap>, u8<wrap>)
+  (%s_tb_1, %mundo_1) = call im_wp_tablas<TA>(%tb, %s_tb, mundo)
+  (%k, %s_k) = region.alloc<TB>(56:u64<wrap>, u8<wrap>)
+  (%kk, %s_kk) = region.bytes<TC>("\x00\x01\x02\x03\x06\x04\x05\x06\x06\x06\x06\x06\x06\x06\x06\x07\x00\x00\x01\x04\x08\x05\x02\x03\x06\x09\x0c\x0d\x0a\x07\x0b\x0e\x0f\xad\x94\x8c\xb0\x9b\x8c\x87\xb4\x9d\x8d\x86\x82\xfe\xfe\xf3\xe6\xc4\xb1\x99\x8c\x85\x82\x81")
+  %s_k_1 = call im_copia<TC, TB>(%kk, %k, %s_k)
+  (%pc, %s_pc) = region.alloc<TD>(1056:u64<wrap>, u8<wrap>)
+  %_t1 = slice.sub(%tb, 0:u64<wrap>, 1056:u64<wrap>)
+  (%s_pc_1, %s_tb_2) = call im_copia<TA, TD>(%_t1, %pc, %s_pc) lend(%s_tb_1)
+  %_t2 = u64.add<wrap>(w, 15:u64<wrap>)
+  %cw = u64.shr<wrap>(%_t2, 4:u64<wrap>)
+  %_t4 = u64.add<wrap>(h, 15:u64<wrap>)
+  %ch = u64.shr<wrap>(%_t4, 4:u64<wrap>)
+  %_t6 = u64.mul<wrap>(%cw, 16:u64<wrap>)
+  %sy = u64.add<wrap>(%_t6, 32:u64<wrap>)
+  %_t8 = u64.mul<wrap>(%cw, 8:u64<wrap>)
+  %sc = u64.add<wrap>(%_t8, 16:u64<wrap>)
+  %_t10 = u64.mul<wrap>(%ch, 16:u64<wrap>)
+  %_t11 = u64.add<wrap>(%_t10, 1:u64<wrap>)
+  %_t12 = u64.mul<wrap>(%sy, %_t11)
+  (%ly, %s_ly) = region.alloc<TE>(%_t12, u8<wrap>)
+  %_t13 = u64.mul<wrap>(%ch, 8:u64<wrap>)
+  %_t14 = u64.add<wrap>(%_t13, 1:u64<wrap>)
+  %_t15 = u64.mul<wrap>(%sc, %_t14)
+  (%lu, %s_lu) = region.alloc<TF>(%_t15, u8<wrap>)
+  %_t16 = u64.mul<wrap>(%ch, 8:u64<wrap>)
+  %_t17 = u64.add<wrap>(%_t16, 1:u64<wrap>)
+  %_t18 = u64.mul<wrap>(%sc, %_t17)
+  (%lv, %s_lv) = region.alloc<TG>(%_t18, u8<wrap>)
+  %_t19 = call im_le2<A>(x, 0:u64<wrap>)
+  %_t20 = call im_u8<A>(x, 2:u64<wrap>)
+  %_t21 = u64.shl<wrap>(%_t20, 16:u64<wrap>)
+  %tag = u64.or(%_t19, %_t21)
+  %largo = u64.shr<wrap>(%tag, 5:u64<wrap>)
+  %_t24 = u64.and(%tag, 1:u64<wrap>)
+  %_t25 = u64.eq(%_t24, 0:u64<wrap>)
+  %_t28 = gamma(%_t25, then = {
+    %_t26 = call im_be2<A>(x, 3:u64<wrap>)
+    %_t27 = u64.eq(%_t26, 40193:u64<wrap>)
+    yield %_t27
+  }, else = {
+    yield false
+  })
+  %_t31 = gamma(%_t28, then = {
+    %_t29 = call im_u8<A>(x, 5:u64<wrap>)
+    %_t30 = u64.eq(%_t29, 42:u64<wrap>)
+    yield %_t30
+  }, else = {
+    yield false
+  })
+  %_t32 = u64.gt(n, 10:u64<wrap>)
+  %_t33 = bool.and(%_t31, %_t32)
+  %_t34 = u64.min(n, 10:u64<wrap>)
+  %_t35 = u64.sub<wrap>(n, %_t34)
+  %_t36 = u64.le(%largo, %_t35)
+  %_t37 = bool.and(%_t33, %_t36)
+  %_t41 = gamma(%_t37, then = {
+    %_t38 = call im_le2<A>(x, 6:u64<wrap>)
+    %_t39 = u64.and(%_t38, 16383:u64<wrap>)
+    %_t40 = u64.eq(%_t39, w)
+    yield %_t40
+  }, else = {
+    yield false
+  })
+  %_t45 = gamma(%_t41, then = {
+    %_t42 = call im_le2<A>(x, 8:u64<wrap>)
+    %_t43 = u64.and(%_t42, 16383:u64<wrap>)
+    %_t44 = u64.eq(%_t43, h)
+    yield %_t44
+  }, else = {
+    yield false
+  })
+  (%_t46, %_t47, %_t48, %_t49, %_t50) = call im_vlit<A>(x, 2:u64<wrap>, 10:u64<wrap>, 0:u64<wrap>, 255:u64<wrap>, 0:u64<wrap>)
+  (%sq, %s_sq) = region.alloc<TH>(4:u64<wrap>, i32<wrap>)
+  (%sf, %s_sf) = region.alloc<TI>(4:u64<wrap>, i32<wrap>)
+  (%sp, %s_sp) = region.alloc<TJ>(4:u64<wrap>, u8<wrap>)
+  %s_sp_1 = call im_llena<TJ>(%sp, 255:u8<wrap>, %s_sp)
+  (%_t51, %_t52, %_t53, %_t54, %_t55) = call im_vb<A>(x, 128:u64<wrap>, %_t47, %_t48, %_t49, %_t50)
+  %_t56 = u64.eq(%_t51, 1:u64<wrap>)
+  (%vp_9, %vv_9, %vg_9, %vn_9, %a_4, %s_sq_5, %s_sf_5, %s_sp_7, %mapa, %absol_1) = gamma(%_t56, then = {
+    (%_t57, %_t58, %_t59, %_t60, %_t61) = call im_vb<A>(x, 128:u64<wrap>, %_t52, %_t53, %_t54, %_t55)
+    (%_t62, %_t63, %_t64, %_t65, %_t66) = call im_vb<A>(x, 128:u64<wrap>, %_t58, %_t59, %_t60, %_t61)
+    %_t67 = u64.eq(%_t62, 1:u64<wrap>)
+    (%vp_4, %vv_4, %vg_4, %vn_4, %s_sq_4, %s_sf_4, %absol) = gamma(%_t67, then = {
+      (%_t68, %_t69, %_t70, %_t71, %_t72) = call im_vb<A>(x, 128:u64<wrap>, %_t63, %_t64, %_t65, %_t66)
+      (%vp, %vv, %vg, %vn, %s_sq_1) = theta_while(max = 4:u64<wrap>, init = (%_t69, %_t70, %_t71, %_t72, %s_sq)) |%k_1, (%vp_1, %vv_1, %vg_1, %vn_1, %s_sq_2)| {
+        (%_t73, %_t74, %_t75, %_t76, %_t77) = call im_vopc<A>(x, 7:u64<wrap>, %vp_1, %vv_1, %vg_1, %vn_1)
+        %s_sq_3 = store<TH>(%sq, %k_1, %_t73, %s_sq_2)
+        yield (continue = true, %_t74, %_t75, %_t76, %_t77, %s_sq_3)
+      }
+      (%vp_2, %vv_2, %vg_2, %vn_2, %s_sf_1) = theta_while(max = 4:u64<wrap>, init = (%vp, %vv, %vg, %vn, %s_sf)) |%k_2, (%vp_3, %vv_3, %vg_3, %vn_3, %s_sf_2)| {
+        (%_t78, %_t79, %_t80, %_t81, %_t82) = call im_vopc<A>(x, 6:u64<wrap>, %vp_3, %vv_3, %vg_3, %vn_3)
+        %s_sf_3 = store<TI>(%sf, %k_2, %_t78, %s_sf_2)
+        yield (continue = true, %_t79, %_t80, %_t81, %_t82, %s_sf_3)
+      }
+      yield (%vp_2, %vv_2, %vg_2, %vn_2, %s_sq_1, %s_sf_1, %_t68)
+    }, else = {
+      yield (%_t63, %_t64, %_t65, %_t66, %s_sq, %s_sf, 0:u64<wrap>)
+    })
+    %_t83 = u64.eq(%_t57, 1:u64<wrap>)
+    (%vp_8, %vv_8, %vg_8, %vn_8, %a_3, %s_sp_6) = gamma(%_t83, then = {
+      (%vp_5, %vv_5, %vg_5, %vn_5, %a, %s_sp_2) = theta_while(max = 3:u64<wrap>, init = (%vp_4, %vv_4, %vg_4, %vn_4, %_t62, %s_sp_1)) |%k_3, (%vp_6, %vv_6, %vg_6, %vn_6, %a_1, %s_sp_3)| {
+        (%_t84, %_t85, %_t86, %_t87, %_t88) = call im_vb<A>(x, 128:u64<wrap>, %vp_6, %vv_6, %vg_6, %vn_6)
+        %_t89 = u64.eq(%_t84, 1:u64<wrap>)
+        (%vp_7, %vv_7, %vg_7, %vn_7, %a_2, %s_sp_5) = gamma(%_t89, then = {
+          (%_t90, %_t91, %_t92, %_t93, %_t94) = call im_vlit<A>(x, 8:u64<wrap>, %_t85, %_t86, %_t87, %_t88)
+          %_t95 = cast<u8<wrap>>(%_t90)
+          %s_sp_4 = store<TJ>(%sp, %k_3, %_t95, %s_sp_3)
+          yield (%_t91, %_t92, %_t93, %_t94, %_t90, %s_sp_4)
+        }, else = {
+          yield (%_t85, %_t86, %_t87, %_t88, %_t84, %s_sp_3)
+        })
+        yield (continue = true, %vp_7, %vv_7, %vg_7, %vn_7, %a_2, %s_sp_5)
+      }
+      yield (%vp_5, %vv_5, %vg_5, %vn_5, %a, %s_sp_2)
+    }, else = {
+      yield (%vp_4, %vv_4, %vg_4, %vn_4, %_t62, %s_sp_1)
+    })
+    yield (%vp_8, %vv_8, %vg_8, %vn_8, %a_3, %s_sq_4, %s_sf_4, %s_sp_6, %_t57, %absol)
+  }, else = {
+    yield (%_t52, %_t53, %_t54, %_t55, %_t46, %s_sq, %s_sf, %s_sp_1, 0:u64<wrap>, 0:u64<wrap>)
+  })
+  (%_t96, %_t97, %_t98, %_t99, %_t100) = call im_vb<A>(x, 128:u64<wrap>, %vp_9, %vv_9, %vg_9, %vn_9)
+  (%_t101, %_t102, %_t103, %_t104, %_t105) = call im_vlit<A>(x, 6:u64<wrap>, %_t97, %_t98, %_t99, %_t100)
+  (%_t106, %_t107, %_t108, %_t109, %_t110) = call im_vlit<A>(x, 3:u64<wrap>, %_t102, %_t103, %_t104, %_t105)
+  (%_t111, %_t112, %_t113, %_t114, %_t115) = call im_vb<A>(x, 128:u64<wrap>, %_t107, %_t108, %_t109, %_t110)
+  %_t116 = u64.eq(%_t111, 1:u64<wrap>)
+  (%vp_14, %vv_14, %vg_14, %vn_14, %a_8, %aj0_5, %aj4_6) = gamma(%_t116, then = {
+    (%_t117, %_t118, %_t119, %_t120, %_t121) = call im_vb<A>(x, 128:u64<wrap>, %_t112, %_t113, %_t114, %_t115)
+    %_t122 = u64.eq(%_t117, 1:u64<wrap>)
+    (%vp_13, %vv_13, %vg_13, %vn_13, %a_7, %aj0_4, %aj4_5) = gamma(%_t122, then = {
+      (%vp_10, %vv_10, %vg_10, %vn_10, %a_5, %aj0, %aj4) = theta_while(max = 8:u64<wrap>, init = (%_t118, %_t119, %_t120, %_t121, %_t117, 0:i32<wrap>, 0:i32<wrap>)) |%k_4, (%vp_11, %vv_11, %vg_11, %vn_11, %a_6, %aj0_1, %aj4_1)| {
+        (%_t123, %_t124, %_t125, %_t126, %_t127) = call im_vb<A>(x, 128:u64<wrap>, %vp_11, %vv_11, %vg_11, %vn_11)
+        %_t128 = u64.eq(%_t123, 1:u64<wrap>)
+        (%vp_12, %vv_12, %vg_12, %vn_12, %aj0_3, %aj4_4) = gamma(%_t128, then = {
+          (%_t129, %_t130, %_t131, %_t132, %_t133) = call im_vsig<A>(x, 6:u64<wrap>, %_t124, %_t125, %_t126, %_t127)
+          %_t134 = u64.eq(%k_4, 0:u64<wrap>)
+          (%aj0_2, %aj4_3) = gamma(%_t134, then = {
+            yield (%_t129, %aj4_1)
+          }, else = {
+            %_t135 = u64.eq(%k_4, 4:u64<wrap>)
+            %aj4_2 = gamma(%_t135, then = {
+              yield %_t129
+            }, else = {
+              yield %aj4_1
+            })
+            yield (%aj0_1, %aj4_2)
+          })
+          yield (%_t130, %_t131, %_t132, %_t133, %aj0_2, %aj4_3)
+        }, else = {
+          yield (%_t124, %_t125, %_t126, %_t127, %aj0_1, %aj4_1)
+        })
+        yield (continue = true, %vp_12, %vv_12, %vg_12, %vn_12, %_t123, %aj0_3, %aj4_4)
+      }
+      yield (%vp_10, %vv_10, %vg_10, %vn_10, %a_5, %aj0, %aj4)
+    }, else = {
+      yield (%_t118, %_t119, %_t120, %_t121, %_t117, 0:i32<wrap>, 0:i32<wrap>)
+    })
+    yield (%vp_13, %vv_13, %vg_13, %vn_13, %a_7, %aj0_4, %aj4_5)
+  }, else = {
+    yield (%_t112, %_t113, %_t114, %_t115, %a_4, 0:i32<wrap>, 0:i32<wrap>)
+  })
+  (%_t136, %_t137, %_t138, %_t139, %_t140) = call im_vlit<A>(x, 2:u64<wrap>, %vp_14, %vv_14, %vg_14, %vn_14)
+  %np = u64.shl<wrap>(1:u64<wrap>, %_t136)
+  (%_t142, %_t143, %_t144, %_t145, %_t146) = call im_vlit<A>(x, 7:u64<wrap>, %_t137, %_t138, %_t139, %_t140)
+  (%_t147, %_t148, %_t149, %_t150, %_t151) = call im_vopc<A>(x, 4:u64<wrap>, %_t143, %_t144, %_t145, %_t146)
+  (%_t152, %_t153, %_t154, %_t155, %_t156) = call im_vopc<A>(x, 4:u64<wrap>, %_t148, %_t149, %_t150, %_t151)
+  (%_t157, %_t158, %_t159, %_t160, %_t161) = call im_vopc<A>(x, 4:u64<wrap>, %_t153, %_t154, %_t155, %_t156)
+  (%_t162, %_t163, %_t164, %_t165, %_t166) = call im_vopc<A>(x, 4:u64<wrap>, %_t158, %_t159, %_t160, %_t161)
+  (%_t167, %_t168, %_t169, %_t170, %_t171) = call im_vopc<A>(x, 4:u64<wrap>, %_t163, %_t164, %_t165, %_t166)
+  (%_t172, %_t173, %_t174, %_t175, %_t176) = call im_vb<A>(x, 128:u64<wrap>, %_t168, %_t169, %_t170, %_t171)
+  (%dq, %s_dq) = region.alloc<TK>(32:u64<wrap>, i32<wrap>)
+  (%s_tb_3, %s_sq_6, %s_dq_1) = theta_while(max = 4:u64<wrap>, init = (%s_tb_2, %s_sq_5, %s_dq)) |%k_5, (%s_tb_4, %s_sq_7, %s_dq_2)| {
+    %q = cast<i32<wrap>>(%_t142)
+    %_t178 = u64.eq(%_t51, 1:u64<wrap>)
+    (%s_sq_11, %q_1) = gamma(%_t178, then = {
+      %_t179 = u64.eq(%absol_1, 1:u64<wrap>)
+      (%_t183, %s_sq_10) = gamma(%_t179, then = {
+        (%_t180, %s_sq_8) = load<TH>(%sq, %k_5, %s_sq_7)
+        yield (%_t180, %s_sq_8)
+      }, else = {
+        (%_t181, %s_sq_9) = load<TH>(%sq, %k_5, %s_sq_7)
+        %_t182 = i32.add<wrap>(%q, %_t181)
+        yield (%_t182, %s_sq_9)
+      })
+      yield (%s_sq_10, %_t183)
+    }, else = {
+      yield (%s_sq_7, %q)
+    })
+    %_t184 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t185 = i32.add<wrap>(%q_1, %_t147)
+    %_t186 = call im_v8_q(%_t185, 127:i32<wrap>)
+    %_t187 = u64.add<wrap>(3012:u64<wrap>, %_t186)
+    (%_t188, %s_tb_5) = load<TA>(%tb, %_t187, %s_tb_4)
+    %_t189 = cast<i32<wrap>>(%_t188)
+    %s_dq_3 = store<TK>(%dq, %_t184, %_t189, %s_dq_2)
+    %_t190 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t191 = u64.add<wrap>(%_t190, 1:u64<wrap>)
+    (%_t192, %s_tb_6) = call im_v8_ac<TA>(%tb, %q_1) lend(%s_tb_5)
+    %s_dq_4 = store<TK>(%dq, %_t191, %_t192, %s_dq_3)
+    %_t193 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t194 = u64.add<wrap>(%_t193, 2:u64<wrap>)
+    %_t195 = i32.add<wrap>(%q_1, %_t152)
+    %_t196 = call im_v8_q(%_t195, 127:i32<wrap>)
+    %_t197 = u64.add<wrap>(3012:u64<wrap>, %_t196)
+    (%_t198, %s_tb_7) = load<TA>(%tb, %_t197, %s_tb_6)
+    %_t199 = cast<i32<wrap>>(%_t198)
+    %_t200 = i32.mul<wrap>(%_t199, 2:i32<wrap>)
+    %s_dq_5 = store<TK>(%dq, %_t194, %_t200, %s_dq_4)
+    %_t201 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t202 = u64.add<wrap>(%_t201, 3:u64<wrap>)
+    %_t203 = i32.add<wrap>(%q_1, %_t157)
+    (%_t204, %s_tb_8) = call im_v8_ac<TA>(%tb, %_t203) lend(%s_tb_7)
+    %_t205 = i32.mul<wrap>(%_t204, 155:i32<wrap>)
+    %_t206 = i32.div<wrap>(%_t205, 100:i32<wrap>)
+    %_t207 = i32.max(%_t206, 8:i32<wrap>)
+    %s_dq_6 = store<TK>(%dq, %_t202, %_t207, %s_dq_5)
+    %_t208 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t209 = u64.add<wrap>(%_t208, 4:u64<wrap>)
+    %_t210 = i32.add<wrap>(%q_1, %_t162)
+    %_t211 = call im_v8_q(%_t210, 117:i32<wrap>)
+    %_t212 = u64.add<wrap>(3012:u64<wrap>, %_t211)
+    (%_t213, %s_tb_9) = load<TA>(%tb, %_t212, %s_tb_8)
+    %_t214 = cast<i32<wrap>>(%_t213)
+    %s_dq_7 = store<TK>(%dq, %_t209, %_t214, %s_dq_6)
+    %_t215 = u64.mul<wrap>(%k_5, 8:u64<wrap>)
+    %_t216 = u64.add<wrap>(%_t215, 5:u64<wrap>)
+    %_t217 = i32.add<wrap>(%q_1, %_t167)
+    (%_t218, %s_tb_10) = call im_v8_ac<TA>(%tb, %_t217) lend(%s_tb_9)
+    %s_dq_8 = store<TK>(%dq, %_t216, %_t218, %s_dq_7)
+    yield (continue = true, %s_tb_10, %s_sq_11, %s_dq_8)
+  }
+  (%s_tb_11, %s_pc_2, %vp_15, %vv_15, %vg_15, %vn_15, %a_9) = theta_while(max = 1056:u64<wrap>, init = (%s_tb_3, %s_pc_1, %_t173, %_t174, %_t175, %_t176, %_t172)) |%k_6, (%s_tb_12, %s_pc_3, %vp_16, %vv_16, %vg_16, %vn_16, %a_10)| {
+    %_t219 = u64.add<wrap>(1056:u64<wrap>, %k_6)
+    (%_t220, %s_tb_13) = load<TA>(%tb, %_t219, %s_tb_12)
+    %_t221 = cast<u64<wrap>>(%_t220)
+    (%_t222, %_t223, %_t224, %_t225, %_t226) = call im_vb<A>(x, %_t221, %vp_16, %vv_16, %vg_16, %vn_16)
+    %_t227 = u64.eq(%_t222, 1:u64<wrap>)
+    (%s_pc_5, %vp_17, %vv_17, %vg_17, %vn_17, %a_11) = gamma(%_t227, then = {
+      (%_t228, %_t229, %_t230, %_t231, %_t232) = call im_vlit<A>(x, 8:u64<wrap>, %_t223, %_t224, %_t225, %_t226)
+      %_t233 = cast<u8<wrap>>(%_t228)
+      %s_pc_4 = store<TD>(%pc, %k_6, %_t233, %s_pc_3)
+      yield (%s_pc_4, %_t229, %_t230, %_t231, %_t232, %_t228)
+    }, else = {
+      yield (%s_pc_3, %_t223, %_t224, %_t225, %_t226, %_t222)
+    })
+    yield (continue = true, %s_tb_13, %s_pc_5, %vp_17, %vv_17, %vg_17, %vn_17, %a_11)
+  }
+  (%_t234, %_t235, %_t236, %_t237, %_t238) = call im_vb<A>(x, 128:u64<wrap>, %vp_15, %vv_15, %vg_15, %vn_15)
+  %_t239 = u64.eq(%_t234, 1:u64<wrap>)
+  (%vp_18, %vv_18, %vg_18, %vn_18, %psal) = gamma(%_t239, then = {
+    (%_t240, %_t241, %_t242, %_t243, %_t244) = call im_vlit<A>(x, 8:u64<wrap>, %_t235, %_t236, %_t237, %_t238)
+    yield (%_t241, %_t242, %_t243, %_t244, %_t240)
+  }, else = {
+    yield (%_t235, %_t236, %_t237, %_t238, 0:u64<wrap>)
+  })
+  (%es, %s_es) = region.alloc<TL>(40:u64<wrap>, u64<wrap>)
+  %_t245 = u64.add<wrap>(10:u64<wrap>, %largo)
+  %_t246 = u64.sub<wrap>(%np, 1:u64<wrap>)
+  %_t247 = u64.mul<wrap>(3:u64<wrap>, %_t246)
+  %p = u64.add<wrap>(%_t245, %_t247)
+  %_t249 = u64.le(%p, n)
+  %ok = bool.and(%_t45, %_t249)
+  (%s_es_1, %p_1) = theta_while(max = %np, init = (%s_es, %p)) |%k_7, (%s_es_2, %p_2)| {
+    %_t251 = u64.add<wrap>(%k_7, 1:u64<wrap>)
+    %_t252 = u64.lt(%_t251, %np)
+    %_t263 = gamma(%_t252, then = {
+      %_t253 = u64.add<wrap>(10:u64<wrap>, %largo)
+      %_t254 = u64.mul<wrap>(3:u64<wrap>, %k_7)
+      %_t255 = u64.add<wrap>(%_t253, %_t254)
+      %_t256 = call im_le2<A>(x, %_t255)
+      %_t257 = u64.add<wrap>(12:u64<wrap>, %largo)
+      %_t258 = u64.mul<wrap>(3:u64<wrap>, %k_7)
+      %_t259 = u64.add<wrap>(%_t257, %_t258)
+      %_t260 = call im_u8<A>(x, %_t259)
+      %_t261 = u64.shl<wrap>(%_t260, 16:u64<wrap>)
+      %_t262 = u64.or(%_t256, %_t261)
+      yield %_t262
+    }, else = {
+      yield n
+    })
+    %p_3 = u64.min(%p_2, n)
+    %_t265 = u64.mul<wrap>(%k_7, 4:u64<wrap>)
+    %s_es_3 = store<TL>(%es, %_t265, %p_3, %s_es_2)
+    %_t266 = u64.mul<wrap>(%k_7, 4:u64<wrap>)
+    %_t267 = u64.add<wrap>(%_t266, 1:u64<wrap>)
+    %s_es_4 = store<TL>(%es, %_t267, 0:u64<wrap>, %s_es_3)
+    %_t268 = u64.mul<wrap>(%k_7, 4:u64<wrap>)
+    %_t269 = u64.add<wrap>(%_t268, 2:u64<wrap>)
+    %s_es_5 = store<TL>(%es, %_t269, 255:u64<wrap>, %s_es_4)
+    %_t270 = u64.mul<wrap>(%k_7, 4:u64<wrap>)
+    %_t271 = u64.add<wrap>(%_t270, 3:u64<wrap>)
+    %s_es_6 = store<TL>(%es, %_t271, 0:u64<wrap>, %s_es_5)
+    %p_4 = u64.add<wrap>(%p_3, %_t263)
+    yield (continue = true, %s_es_6, %p_4)
+  }
+  ; Bordes: 127 encima y 129 a la izquierda.
+  %_t273 = slice.sub(%ly, 0:u64<wrap>, %sy)
+  %s_ly_1 = call im_llena<TE>(%_t273, 127:u8<wrap>, %s_ly)
+  %_t274 = slice.sub(%lu, 0:u64<wrap>, %sc)
+  %s_lu_1 = call im_llena<TF>(%_t274, 127:u8<wrap>, %s_lu)
+  %_t275 = slice.sub(%lv, 0:u64<wrap>, %sc)
+  %s_lv_1 = call im_llena<TG>(%_t275, 127:u8<wrap>, %s_lv)
+  %_t276 = u64.mul<wrap>(%ch, 16:u64<wrap>)
+  %_t277 = u64.add<wrap>(%_t276, 1:u64<wrap>)
+  %_t278 = u64.max(1:u64<wrap>, %_t277)
+  %_t279 = u64.sub<wrap>(%_t278, 1:u64<wrap>)
+  %s_ly_2 = theta_while(max = %_t279, init = %s_ly_1) |%k_8, %s_ly_3| {
+    %i = u64.add<wrap>(1:u64<wrap>, %k_8)
+    %_t280 = u64.mul<wrap>(%i, %sy)
+    %_t281 = u64.add<wrap>(%_t280, 15:u64<wrap>)
+    %s_ly_4 = store<TE>(%ly, %_t281, 129:u8<wrap>, %s_ly_3)
+    yield (continue = true, %s_ly_4)
+  }
+  %_t282 = u64.mul<wrap>(%ch, 8:u64<wrap>)
+  %_t283 = u64.add<wrap>(%_t282, 1:u64<wrap>)
+  %_t284 = u64.max(1:u64<wrap>, %_t283)
+  %_t285 = u64.sub<wrap>(%_t284, 1:u64<wrap>)
+  (%s_lu_2, %s_lv_2) = theta_while(max = %_t285, init = (%s_lu_1, %s_lv_1)) |%k_9, (%s_lu_3, %s_lv_3)| {
+    %i_1 = u64.add<wrap>(1:u64<wrap>, %k_9)
+    %_t286 = u64.mul<wrap>(%i_1, %sc)
+    %_t287 = u64.add<wrap>(%_t286, 7:u64<wrap>)
+    %s_lu_4 = store<TF>(%lu, %_t287, 129:u8<wrap>, %s_lu_3)
+    %_t288 = u64.mul<wrap>(%i_1, %sc)
+    %_t289 = u64.add<wrap>(%_t288, 7:u64<wrap>)
+    %s_lv_4 = store<TG>(%lv, %_t289, 129:u8<wrap>, %s_lv_3)
+    yield (continue = true, %s_lu_4, %s_lv_4)
+  }
+  %_t290 = u64.mul<wrap>(%cw, 4:u64<wrap>)
+  (%mt, %s_mt) = region.alloc<TM>(%_t290, u8<wrap>)
+  (%ml, %s_ml) = region.alloc<TN>(4:u64<wrap>, u8<wrap>)
+  %_t291 = u64.mul<wrap>(%cw, 9:u64<wrap>)
+  (%nt, %s_nt) = region.alloc<TO>(%_t291, u8<wrap>)
+  (%nl, %s_nl) = region.alloc<TP>(9:u64<wrap>, u8<wrap>)
+  (%co, %s_co) = region.alloc<TQ>(400:u64<wrap>, i16<wrap>)
+  (%t, %s_t) = region.alloc<TR>(16:u64<wrap>, i32<wrap>)
+  (%e, %s_e) = region.alloc<TS>(13:u64<wrap>, u8<wrap>)
+  (%mo, %s_mo) = region.alloc<TT>(16:u64<wrap>, u8<wrap>)
+  (%cu, %s_cu) = region.alloc<TU>(24:u64<wrap>, u8<wrap>)
+  %_t292 = u64.mul<wrap>(%cw, %ch)
+  (%fi, %s_fi) = region.alloc<TV>(%_t292, u8<wrap>)
+  (%s_tb_14, %s_k_2, %s_pc_6, %s_ly_5, %s_lu_5, %s_lv_5, %ok_1, %vp_19, %vv_19, %vg_19, %vn_19, %a_12, %s_sp_8, %s_dq_9, %s_es_7, %s_mt_1, %s_ml_1, %s_nt_1, %s_nl_1, %s_co_1, %s_t_1, %s_e_1, %s_mo_1, %s_cu_1, %s_fi_1, %my) = theta_while(max = 4611686018427387904:u64<wrap>, init = (%s_tb_11, %s_k_1, %s_pc_2, %s_ly_2, %s_lu_2, %s_lv_2, %ok, %vp_18, %vv_18, %vg_18, %vn_18, %a_9, %s_sp_7, %s_dq_1, %s_es_1, %s_mt, %s_ml, %s_nt, %s_nl, %s_co, %s_t, %s_e, %s_mo, %s_cu, %s_fi, 0:u64<wrap>)) |%k_10, (%s_tb_15, %s_k_3, %s_pc_7, %s_ly_6, %s_lu_6, %s_lv_6, %ok_2, %vp_20, %vv_20, %vg_20, %vn_20, %a_13, %s_sp_9, %s_dq_10, %s_es_8, %s_mt_2, %s_ml_2, %s_nt_2, %s_nl_2, %s_co_2, %s_t_2, %s_e_2, %s_mo_2, %s_cu_2, %s_fi_2, %my_1)| {
+    %_t293 = u64.lt(%my_1, %ch)
+    %_t294 = bool.and(%ok_2, %_t293)
+    (%s_tb_22, %s_k_12, %s_pc_16, %s_ly_33, %s_lu_14, %s_lv_14, %ok_4, %vp_30, %vv_30, %vg_30, %vn_30, %a_20, %s_sp_15, %s_dq_21, %s_es_17, %s_mt_11, %s_ml_12, %s_nt_18, %s_nl_17, %s_co_32, %s_t_23, %s_e_18, %s_mo_13, %s_cu_23, %s_fi_6, %my_3) = gamma(%_t294, then = {
+      %_t295 = u64.sub<wrap>(%np, 1:u64<wrap>)
+      %_t296 = u64.and(%my_1, %_t295)
+      %b = u64.mul<wrap>(%_t296, 4:u64<wrap>)
+      (%_t298, %s_es_9) = load<TL>(%es, %b, %s_es_8)
+      %_t299 = u64.add<wrap>(%b, 1:u64<wrap>)
+      (%_t300, %s_es_10) = load<TL>(%es, %_t299, %s_es_9)
+      %_t301 = u64.add<wrap>(%b, 2:u64<wrap>)
+      (%_t302, %s_es_11) = load<TL>(%es, %_t301, %s_es_10)
+      %_t303 = u64.add<wrap>(%b, 3:u64<wrap>)
+      (%_t304, %s_es_12) = load<TL>(%es, %_t303, %s_es_11)
+      %s_ml_3 = call im_llena<TN>(%ml, 0:u8<wrap>, %s_ml_2)
+      %s_nl_3 = call im_llena<TP>(%nl, 0:u8<wrap>, %s_nl_2)
+      (%s_tb_16, %s_k_4, %s_pc_8, %s_ly_7, %s_lu_7, %s_lv_7, %vp_21, %vv_21, %vg_21, %vn_21, %a_14, %s_sp_10, %s_dq_11, %s_mt_3, %s_ml_4, %s_nt_3, %s_nl_4, %s_co_3, %s_t_3, %s_e_3, %s_mo_3, %s_cu_3, %s_fi_3, %pp, %pv, %pg, %pn) = theta_while(max = %cw, init = (%s_tb_15, %s_k_3, %s_pc_7, %s_ly_6, %s_lu_6, %s_lv_6, %vp_20, %vv_20, %vg_20, %vn_20, %a_13, %s_sp_9, %s_dq_10, %s_mt_2, %s_ml_3, %s_nt_2, %s_nl_3, %s_co_2, %s_t_2, %s_e_2, %s_mo_2, %s_cu_2, %s_fi_2, %_t298, %_t300, %_t302, %_t304)) |%k_11, (%s_tb_17, %s_k_5, %s_pc_9, %s_ly_8, %s_lu_8, %s_lv_8, %vp_22, %vv_22, %vg_22, %vn_22, %a_15, %s_sp_11, %s_dq_12, %s_mt_4, %s_ml_5, %s_nt_4, %s_nl_5, %s_co_4, %s_t_4, %s_e_4, %s_mo_4, %s_cu_4, %s_fi_4, %pp_1, %pv_1, %pg_1, %pn_1)| {
+        %_t305 = u64.eq(%mapa, 1:u64<wrap>)
+        (%vp_23, %vv_23, %vg_23, %vn_23, %a_16, %s_sp_14, %sg_1) = gamma(%_t305, then = {
+          (%_t306, %s_sp_12) = load<TJ>(%sp, 0:u64<wrap>, %s_sp_11)
+          %_t307 = cast<u64<wrap>>(%_t306)
+          (%_t308, %_t309, %_t310, %_t311, %_t312) = call im_vb<A>(x, %_t307, %vp_22, %vv_22, %vg_22, %vn_22)
+          %_t313 = u64.add<wrap>(1:u64<wrap>, %_t308)
+          (%_t314, %s_sp_13) = load<TJ>(%sp, %_t313, %s_sp_12)
+          %_t315 = cast<u64<wrap>>(%_t314)
+          (%_t316, %_t317, %_t318, %_t319, %_t320) = call im_vb<A>(x, %_t315, %_t309, %_t310, %_t311, %_t312)
+          %_t321 = u64.mul<wrap>(2:u64<wrap>, %_t308)
+          %sg = u64.add<wrap>(%_t316, %_t321)
+          yield (%_t317, %_t318, %_t319, %_t320, %_t308, %s_sp_13, %sg)
+        }, else = {
+          yield (%vp_22, %vv_22, %vg_22, %vn_22, %a_15, %s_sp_11, 0:u64<wrap>)
+        })
+        %_t323 = u64.eq(%_t234, 1:u64<wrap>)
+        (%vp_24, %vv_24, %vg_24, %vn_24, %sal) = gamma(%_t323, then = {
+          (%_t324, %_t325, %_t326, %_t327, %_t328) = call im_vb<A>(x, %psal, %vp_23, %vv_23, %vg_23, %vn_23)
+          yield (%_t325, %_t326, %_t327, %_t328, %_t324)
+        }, else = {
+          yield (%vp_23, %vv_23, %vg_23, %vn_23, 0:u64<wrap>)
+        })
+        (%_t329, %_t330, %_t331, %_t332, %_t333) = call im_vb<A>(x, 145:u64<wrap>, %vp_24, %vv_24, %vg_24, %vn_24)
+        %cuatro = u64.eq(%_t329, 0:u64<wrap>)
+        (%s_tb_21, %vp_27, %vv_27, %vg_27, %vn_27, %a_17, %s_mt_10, %s_ml_11, %s_mo_8, %m16_1) = gamma(%cuatro, then = {
+          (%s_tb_18, %vp_25, %vv_25, %vg_25, %vn_25, %s_mt_5, %s_ml_6, %s_mo_5) = theta_while(max = 16:u64<wrap>, init = (%s_tb_17, %_t330, %_t331, %_t332, %_t333, %s_mt_4, %s_ml_5, %s_mo_4)) |%k_12, (%s_tb_19, %vp_26, %vv_26, %vg_26, %vn_26, %s_mt_6, %s_ml_7, %s_mo_6)| {
+            %c = u64.and(%k_12, 3:u64<wrap>)
+            %f = u64.shr<wrap>(%k_12, 2:u64<wrap>)
+            %_t337 = u64.mul<wrap>(%k_11, 4:u64<wrap>)
+            %_t338 = u64.add<wrap>(%_t337, %c)
+            (%_t339, %s_mt_7) = load<TM>(%mt, %_t338, %s_mt_6)
+            %_t340 = cast<u64<wrap>>(%_t339)
+            %_t341 = u64.mul<wrap>(%_t340, 90:u64<wrap>)
+            %_t342 = u64.add<wrap>(2112:u64<wrap>, %_t341)
+            (%_t343, %s_ml_8) = load<TN>(%ml, %f, %s_ml_7)
+            %_t344 = cast<u64<wrap>>(%_t343)
+            %_t345 = u64.mul<wrap>(%_t344, 9:u64<wrap>)
+            %q_2 = u64.add<wrap>(%_t342, %_t345)
+            %_t347 = slice.sub(%tb, %q_2, 9:u64<wrap>)
+            (%_t348, %_t349, %_t350, %_t351, %_t352, %s_tb_20) = call im_v8_modo<A, TA>(x, %_t347, %vp_26, %vv_26, %vg_26, %vn_26) lend(%s_tb_19)
+            %_t353 = cast<u8<wrap>>(%_t348)
+            %s_mo_7 = store<TT>(%mo, %k_12, %_t353, %s_mo_6)
+            %_t354 = u64.mul<wrap>(%k_11, 4:u64<wrap>)
+            %_t355 = u64.add<wrap>(%_t354, %c)
+            %_t356 = cast<u8<wrap>>(%_t348)
+            %s_mt_8 = store<TM>(%mt, %_t355, %_t356, %s_mt_7)
+            %_t357 = cast<u8<wrap>>(%_t348)
+            %s_ml_9 = store<TN>(%ml, %f, %_t357, %s_ml_8)
+            yield (continue = true, %s_tb_20, %_t349, %_t350, %_t351, %_t352, %s_mt_8, %s_ml_9, %s_mo_7)
+          }
+          yield (%s_tb_18, %vp_25, %vv_25, %vg_25, %vn_25, %_t329, %s_mt_5, %s_ml_6, %s_mo_5, 0:u64<wrap>)
+        }, else = {
+          (%_t358, %_t359, %_t360, %_t361, %_t362) = call im_vb<A>(x, 156:u64<wrap>, %_t330, %_t331, %_t332, %_t333)
+          %_t363 = u64.eq(%_t358, 1:u64<wrap>)
+          %_t364 = select(%_t363, 128:u64<wrap>, 163:u64<wrap>)
+          (%_t365, %_t366, %_t367, %_t368, %_t369) = call im_vb<A>(x, %_t364, %_t359, %_t360, %_t361, %_t362)
+          %_t370 = u64.eq(%_t358, 1:u64<wrap>)
+          %_t371 = u64.eq(%_t365, 1:u64<wrap>)
+          %_t372 = select(%_t371, 1:u64<wrap>, 3:u64<wrap>)
+          %_t373 = u64.eq(%_t365, 1:u64<wrap>)
+          %_t374 = select(%_t373, 2:u64<wrap>, 0:u64<wrap>)
+          %m16 = select(%_t370, %_t372, %_t374)
+          %_t376 = u64.mul<wrap>(%k_11, 4:u64<wrap>)
+          %_t377 = slice.sub(%mt, %_t376, 4:u64<wrap>)
+          %_t378 = cast<u8<wrap>>(%m16)
+          %s_mt_9 = call im_llena<TM>(%_t377, %_t378, %s_mt_4)
+          %_t379 = cast<u8<wrap>>(%m16)
+          %s_ml_10 = call im_llena<TN>(%ml, %_t379, %s_ml_5)
+          yield (%s_tb_17, %_t366, %_t367, %_t368, %_t369, %_t358, %s_mt_9, %s_ml_10, %s_mo_4, %m16)
+        })
+        (%_t380, %_t381, %_t382, %_t383, %_t384) = call im_vb<A>(x, 142:u64<wrap>, %vp_27, %vv_27, %vg_27, %vn_27)
+        %_t385 = u64.eq(%_t380, 1:u64<wrap>)
+        (%vp_29, %vv_29, %vg_29, %vn_29, %a_19, %muv_2) = gamma(%_t385, then = {
+          (%_t386, %_t387, %_t388, %_t389, %_t390) = call im_vb<A>(x, 114:u64<wrap>, %_t381, %_t382, %_t383, %_t384)
+          %_t391 = u64.eq(%_t386, 1:u64<wrap>)
+          (%vp_28, %vv_28, %vg_28, %vn_28, %a_18, %muv_1) = gamma(%_t391, then = {
+            (%_t392, %_t393, %_t394, %_t395, %_t396) = call im_vb<A>(x, 183:u64<wrap>, %_t387, %_t388, %_t389, %_t390)
+            %_t397 = u64.eq(%_t392, 1:u64<wrap>)
+            %muv = select(%_t397, 1:u64<wrap>, 3:u64<wrap>)
+            yield (%_t393, %_t394, %_t395, %_t396, %_t392, %muv)
+          }, else = {
+            yield (%_t387, %_t388, %_t389, %_t390, %_t386, 2:u64<wrap>)
+          })
+          yield (%vp_28, %vv_28, %vg_28, %vn_28, %a_18, %muv_1)
+        }, else = {
+          yield (%_t381, %_t382, %_t383, %_t384, %_t380, 0:u64<wrap>)
+        })
+        %_t399 = u64.mul<wrap>(%k_11, 9:u64<wrap>)
+        %_t400 = slice.sub(%nt, %_t399, 9:u64<wrap>)
+        %_t401 = u64.eq(%sal, 0:u64<wrap>)
+        (%s_k_11, %s_pc_15, %s_dq_20, %s_nt_17, %s_nl_16, %s_co_17, %s_t_8, %s_cu_8, %pp_5, %pv_5, %pg_5, %pn_5, %hay_2) = gamma(%_t401, then = {
+          %s_co_5 = theta_while(max = 400:u64<wrap>, init = %s_co_4) |%k_13, %s_co_6| {
+            %s_co_7 = store<TQ>(%co, %k_13, 0:i16<wrap>, %s_co_6)
+            yield (continue = true, %s_co_7)
+          }
+          %d = u64.mul<wrap>(%sg_1, 8:u64<wrap>)
+          %_t403 = bool.not(%cuatro)
+          (%s_k_7, %s_pc_11, %s_dq_15, %s_nt_8, %s_nl_8, %s_co_11, %s_t_7, %pp_2, %pv_2, %pg_2, %pn_2, %clase, %pri) = gamma(%_t403, then = {
+            (%_t404, %s_nt_5) = load<TO>(%_t400, 8:u64<wrap>, %s_nt_4)
+            (%_t405, %s_nl_6) = load<TP>(%nl, 8:u64<wrap>, %s_nl_5)
+            %_t406 = u8.add<wrap>(%_t404, %_t405)
+            %_t407 = cast<u64<wrap>>(%_t406)
+            %_t408 = u64.add<wrap>(%d, 2:u64<wrap>)
+            (%_t409, %s_dq_13) = load<TK>(%dq, %_t408, %s_dq_12)
+            %_t410 = u64.add<wrap>(%d, 3:u64<wrap>)
+            (%_t411, %s_dq_14) = load<TK>(%dq, %_t410, %s_dq_13)
+            %_t412 = slice.sub(%co, 384:u64<wrap>, 16:u64<wrap>)
+            (%_t413, %_t414, %_t415, %_t416, %_t417, %s_co_8, %s_pc_10, %s_k_6) = call im_v8_coef<A, TD, TB, TQ>(x, %pc, %k, 264:u64<wrap>, %_t407, 0:u64<wrap>, %_t409, %_t411, %_t412, %pp_1, %pv_1, %pg_1, %pn_1, %s_co_5) lend(%s_pc_9, %s_k_5)
+            %_t418 = u64.gt(%_t413, 0:u64<wrap>)
+            %_t419 = select(%_t418, 1:u8<wrap>, 0:u8<wrap>)
+            %s_nt_6 = store<TO>(%_t400, 8:u64<wrap>, %_t419, %s_nt_5)
+            (%_t420, %s_nt_7) = load<TO>(%_t400, 8:u64<wrap>, %s_nt_6)
+            %s_nl_7 = store<TP>(%nl, 8:u64<wrap>, %_t420, %s_nl_6)
+            %_t421 = u64.gt(%_t413, 0:u64<wrap>)
+            (%s_co_10, %s_t_6) = gamma(%_t421, then = {
+              (%s_co_9, %s_t_5) = call im_v8_continuas<TQ, TR>(%co, %t, %s_co_8, %s_t_4)
+              yield (%s_co_9, %s_t_5)
+            }, else = {
+              yield (%s_co_8, %s_t_4)
+            })
+            yield (%s_k_6, %s_pc_10, %s_dq_14, %s_nt_7, %s_nl_7, %s_co_10, %s_t_6, %_t414, %_t415, %_t416, %_t417, 0:u64<wrap>, 1:u64<wrap>)
+          }, else = {
+            yield (%s_k_5, %s_pc_9, %s_dq_12, %s_nt_4, %s_nl_5, %s_co_5, %s_t_4, %pp_1, %pv_1, %pg_1, %pn_1, 792:u64<wrap>, 0:u64<wrap>)
+          })
+          (%s_k_8, %s_pc_12, %s_dq_16, %s_nt_9, %s_nl_9, %s_co_12, %s_cu_5, %pp_3, %pv_3, %pg_3, %pn_3, %hay) = theta_while(max = 24:u64<wrap>, init = (%s_k_7, %s_pc_11, %s_dq_15, %s_nt_8, %s_nl_8, %s_co_11, %s_cu_4, %pp_2, %pv_2, %pg_2, %pn_2, false)) |%k_14, (%s_k_9, %s_pc_13, %s_dq_17, %s_nt_10, %s_nl_10, %s_co_13, %s_cu_6, %pp_4, %pv_4, %pg_4, %pn_4, %hay_1)| {
+            ; Luma, y luego los dos cromas de 2x2.
+            %uv = u64.ge(%k_14, 16:u64<wrap>)
+            %_t423 = u64.sub<wrap>(%k_14, 16:u64<wrap>)
+            %_t424 = u64.shr<wrap>(%_t423, 2:u64<wrap>)
+            %_t425 = u64.mul<wrap>(%_t424, 2:u64<wrap>)
+            %_t426 = u64.add<wrap>(4:u64<wrap>, %_t425)
+            %_t427 = u64.and(%k_14, 1:u64<wrap>)
+            %_t428 = u64.add<wrap>(%_t426, %_t427)
+            %_t429 = u64.and(%k_14, 3:u64<wrap>)
+            %c_1 = select(%uv, %_t428, %_t429)
+            %_t431 = u64.sub<wrap>(%k_14, 16:u64<wrap>)
+            %_t432 = u64.shr<wrap>(%_t431, 2:u64<wrap>)
+            %_t433 = u64.mul<wrap>(%_t432, 2:u64<wrap>)
+            %_t434 = u64.add<wrap>(4:u64<wrap>, %_t433)
+            %_t435 = u64.shr<wrap>(%k_14, 1:u64<wrap>)
+            %_t436 = u64.and(%_t435, 1:u64<wrap>)
+            %_t437 = u64.add<wrap>(%_t434, %_t436)
+            %_t438 = u64.shr<wrap>(%k_14, 2:u64<wrap>)
+            %f_1 = select(%uv, %_t437, %_t438)
+            %_t440 = select(%uv, 528:u64<wrap>, %clase)
+            (%_t441, %s_nt_11) = load<TO>(%_t400, %c_1, %s_nt_10)
+            (%_t442, %s_nl_11) = load<TP>(%nl, %f_1, %s_nl_10)
+            %_t443 = u8.add<wrap>(%_t441, %_t442)
+            %_t444 = cast<u64<wrap>>(%_t443)
+            %_t445 = select(%uv, 0:u64<wrap>, %pri)
+            %_t446 = select(%uv, 4:u64<wrap>, 0:u64<wrap>)
+            %_t447 = u64.add<wrap>(%d, %_t446)
+            (%_t448, %s_dq_18) = load<TK>(%dq, %_t447, %s_dq_17)
+            %_t449 = select(%uv, 5:u64<wrap>, 1:u64<wrap>)
+            %_t450 = u64.add<wrap>(%d, %_t449)
+            (%_t451, %s_dq_19) = load<TK>(%dq, %_t450, %s_dq_18)
+            %_t452 = u64.mul<wrap>(%k_14, 16:u64<wrap>)
+            %_t453 = slice.sub(%co, %_t452, 16:u64<wrap>)
+            (%_t454, %_t455, %_t456, %_t457, %_t458, %s_co_14, %s_pc_14, %s_k_10) = call im_v8_coef<A, TD, TB, TQ>(x, %pc, %k, %_t440, %_t444, %_t445, %_t448, %_t451, %_t453, %pp_4, %pv_4, %pg_4, %pn_4, %s_co_13) lend(%s_pc_13, %s_k_9)
+            %_t459 = select(%uv, 0:u64<wrap>, %pri)
+            %_t460 = u64.gt(%_t454, %_t459)
+            %_t461 = select(%_t460, 1:u8<wrap>, 0:u8<wrap>)
+            %s_nt_12 = store<TO>(%_t400, %c_1, %_t461, %s_nt_11)
+            (%_t462, %s_nt_13) = load<TO>(%_t400, %c_1, %s_nt_12)
+            %s_nl_12 = store<TP>(%nl, %f_1, %_t462, %s_nl_11)
+            %_t463 = cast<u8<wrap>>(%_t454)
+            %s_cu_7 = store<TU>(%cu, %k_14, %_t463, %s_cu_6)
+            %_t464 = u64.gt(%_t454, 1:u64<wrap>)
+            %_t465 = bool.or(%hay_1, %_t464)
+            (%_t469, %s_co_16) = gamma(%_t465, then = {
+              yield (true, %s_co_14)
+            }, else = {
+              %_t466 = u64.mul<wrap>(%k_14, 16:u64<wrap>)
+              (%_t467, %s_co_15) = load<TQ>(%co, %_t466, %s_co_14)
+              %_t468 = i16.ne(%_t467, 0:i16<wrap>)
+              yield (%_t468, %s_co_15)
+            })
+            yield (continue = true, %s_k_10, %s_pc_14, %s_dq_19, %s_nt_13, %s_nl_12, %s_co_16, %s_cu_7, %_t455, %_t456, %_t457, %_t458, %_t469)
+          }
+          yield (%s_k_8, %s_pc_12, %s_dq_16, %s_nt_9, %s_nl_9, %s_co_12, %s_t_7, %s_cu_5, %pp_3, %pv_3, %pg_3, %pn_3, %hay)
+        }, else = {
+          %_t470 = slice.sub(%_t400, 0:u64<wrap>, 8:u64<wrap>)
+          %s_nt_14 = call im_llena<TO>(%_t470, 0:u8<wrap>, %s_nt_4)
+          %_t471 = slice.sub(%nl, 0:u64<wrap>, 8:u64<wrap>)
+          %s_nl_13 = call im_llena<TP>(%_t471, 0:u8<wrap>, %s_nl_5)
+          %_t472 = bool.not(%cuatro)
+          (%s_nt_16, %s_nl_15) = gamma(%_t472, then = {
+            %s_nt_15 = store<TO>(%_t400, 8:u64<wrap>, 0:u8<wrap>, %s_nt_14)
+            %s_nl_14 = store<TP>(%nl, 8:u64<wrap>, 0:u8<wrap>, %s_nl_13)
+            yield (%s_nt_15, %s_nl_14)
+          }, else = {
+            yield (%s_nt_14, %s_nl_13)
+          })
+          yield (%s_k_5, %s_pc_9, %s_dq_12, %s_nt_16, %s_nl_15, %s_co_4, %s_t_4, %s_cu_4, %pp_1, %pv_1, %pg_1, %pn_1, false)
+        })
+        %_t473 = u64.mul<wrap>(%my_1, %cw)
+        %_t474 = u64.add<wrap>(%_t473, %k_11)
+        %_t475 = select(%cuatro, 4:u64<wrap>, 0:u64<wrap>)
+        %_t476 = u64.or(%sg_1, %_t475)
+        %_t477 = bool.or(%cuatro, %hay_2)
+        %_t478 = select(%_t477, 8:u64<wrap>, 0:u64<wrap>)
+        %_t479 = u64.or(%_t476, %_t478)
+        %_t480 = cast<u8<wrap>>(%_t479)
+        %s_fi_5 = store<TV>(%fi, %_t474, %_t480, %s_fi_4)
+        %_t481 = u64.mul<wrap>(%my_1, 16:u64<wrap>)
+        %_t482 = u64.add<wrap>(%_t481, 1:u64<wrap>)
+        %_t483 = u64.mul<wrap>(%_t482, %sy)
+        %_t484 = u64.add<wrap>(%_t483, 16:u64<wrap>)
+        %_t485 = u64.mul<wrap>(%k_11, 16:u64<wrap>)
+        %o = u64.add<wrap>(%_t484, %_t485)
+        (%s_ly_32, %s_co_26, %s_t_17, %s_e_17, %s_mo_12, %s_cu_17) = gamma(%cuatro, then = {
+          ; A la derecha de lo de encima, lo del cuadro siguiente; en el último, su último píxel repetido.
+          %_t487 = u64.gt(%my_1, 0:u64<wrap>)
+          %_t488 = u64.add<wrap>(%k_11, 1:u64<wrap>)
+          %_t489 = u64.eq(%_t488, %cw)
+          %der = bool.and(%_t487, %_t489)
+          (%s_ly_9, %s_co_18, %s_t_9, %s_e_5, %s_mo_9, %s_cu_9) = theta_while(max = 16:u64<wrap>, init = (%s_ly_8, %s_co_17, %s_t_8, %s_e_4, %s_mo_8, %s_cu_8)) |%k_15, (%s_ly_10, %s_co_19, %s_t_10, %s_e_6, %s_mo_10, %s_cu_10)| {
+            %c_2 = u64.and(%k_15, 3:u64<wrap>)
+            %f_2 = u64.shr<wrap>(%k_15, 2:u64<wrap>)
+            %_t493 = u64.mul<wrap>(%f_2, 4:u64<wrap>)
+            %_t494 = u64.mul<wrap>(%_t493, %sy)
+            %_t495 = u64.add<wrap>(%o, %_t494)
+            %_t496 = u64.mul<wrap>(%c_2, 4:u64<wrap>)
+            %q_3 = u64.add<wrap>(%_t495, %_t496)
+            (%s_ly_11, %s_e_7) = theta_while(max = 4:u64<wrap>, init = (%s_ly_10, %s_e_6)) |%k_16, (%s_ly_12, %s_e_8)| {
+              %_t498 = u64.sub<wrap>(3:u64<wrap>, %k_16)
+              %_t499 = u64.mul<wrap>(%_t498, %sy)
+              %_t500 = u64.add<wrap>(%q_3, %_t499)
+              %_t501 = u64.sub<wrap>(%_t500, 1:u64<wrap>)
+              (%_t502, %s_ly_13) = load<TE>(%ly, %_t501, %s_ly_12)
+              %s_e_9 = store<TS>(%e, %k_16, %_t502, %s_e_8)
+              yield (continue = true, %s_ly_13, %s_e_9)
+            }
+            (%s_ly_14, %s_e_10) = theta_while(max = 5:u64<wrap>, init = (%s_ly_11, %s_e_7)) |%k_17, (%s_ly_15, %s_e_11)| {
+              %_t503 = u64.add<wrap>(4:u64<wrap>, %k_17)
+              %_t504 = u64.sub<wrap>(%q_3, %sy)
+              %_t505 = u64.sub<wrap>(%_t504, 1:u64<wrap>)
+              %_t506 = u64.add<wrap>(%_t505, %k_17)
+              (%_t507, %s_ly_16) = load<TE>(%ly, %_t506, %s_ly_15)
+              %s_e_12 = store<TS>(%e, %_t503, %_t507, %s_e_11)
+              yield (continue = true, %s_ly_16, %s_e_12)
+            }
+            (%s_ly_17, %s_e_13) = theta_while(max = 4:u64<wrap>, init = (%s_ly_14, %s_e_10)) |%k_18, (%s_ly_18, %s_e_14)| {
+              %_t508 = u64.add<wrap>(9:u64<wrap>, %k_18)
+              %_t509 = u64.eq(%c_2, 3:u64<wrap>)
+              (%_t522, %s_ly_23) = gamma(%_t509, then = {
+                (%_t517, %s_ly_21) = gamma(%der, then = {
+                  %_t510 = u64.sub<wrap>(%o, %sy)
+                  %_t511 = u64.add<wrap>(%_t510, 15:u64<wrap>)
+                  (%_t512, %s_ly_19) = load<TE>(%ly, %_t511, %s_ly_18)
+                  yield (%_t512, %s_ly_19)
+                }, else = {
+                  %_t513 = u64.sub<wrap>(%o, %sy)
+                  %_t514 = u64.add<wrap>(%_t513, 16:u64<wrap>)
+                  %_t515 = u64.add<wrap>(%_t514, %k_18)
+                  (%_t516, %s_ly_20) = load<TE>(%ly, %_t515, %s_ly_18)
+                  yield (%_t516, %s_ly_20)
+                })
+                yield (%_t517, %s_ly_21)
+              }, else = {
+                %_t518 = u64.sub<wrap>(%q_3, %sy)
+                %_t519 = u64.add<wrap>(%_t518, 4:u64<wrap>)
+                %_t520 = u64.add<wrap>(%_t519, %k_18)
+                (%_t521, %s_ly_22) = load<TE>(%ly, %_t520, %s_ly_18)
+                yield (%_t521, %s_ly_22)
+              })
+              %s_e_15 = store<TS>(%e, %_t508, %_t522, %s_e_14)
+              yield (continue = true, %s_ly_23, %s_e_15)
+            }
+            (%_t523, %s_mo_11) = load<TT>(%mo, %k_15, %s_mo_10)
+            %_t524 = cast<u64<wrap>>(%_t523)
+            (%s_ly_24, %s_e_16) = call im_v8_cuatro<TE, TS>(%ly, %q_3, %sy, %_t524, %e, %s_ly_17) lend(%s_e_13)
+            (%s_ly_26, %s_co_21, %s_t_12, %s_cu_12) = gamma(%hay_2, then = {
+              %_t525 = u64.mul<wrap>(%k_15, 16:u64<wrap>)
+              %_t526 = slice.sub(%co, %_t525, 16:u64<wrap>)
+              (%_t527, %s_cu_11) = load<TU>(%cu, %k_15, %s_cu_10)
+              (%s_ly_25, %s_t_11, %s_co_20) = call im_v8_pon<TE, TQ, TR>(%ly, %q_3, %sy, %_t526, %_t527, %t, %s_ly_24, %s_t_10) lend(%s_co_19)
+              yield (%s_ly_25, %s_co_20, %s_t_11, %s_cu_11)
+            }, else = {
+              yield (%s_ly_24, %s_co_19, %s_t_10, %s_cu_10)
+            })
+            yield (continue = true, %s_ly_26, %s_co_21, %s_t_12, %s_e_16, %s_mo_11, %s_cu_12)
+          }
+          yield (%s_ly_9, %s_co_18, %s_t_9, %s_e_5, %s_mo_9, %s_cu_9)
+        }, else = {
+          %_t528 = u64.gt(%my_1, 0:u64<wrap>)
+          %_t529 = u64.gt(%k_11, 0:u64<wrap>)
+          %s_ly_27 = call im_v8_cuadro<TE>(%ly, %o, %sy, 16:u64<wrap>, %m16_1, %_t528, %_t529, %s_ly_8)
+          (%s_ly_31, %s_co_25, %s_t_16, %s_cu_16) = gamma(%hay_2, then = {
+            (%s_ly_28, %s_co_22, %s_t_13, %s_cu_13) = theta_while(max = 16:u64<wrap>, init = (%s_ly_27, %s_co_17, %s_t_8, %s_cu_8)) |%k_19, (%s_ly_29, %s_co_23, %s_t_14, %s_cu_14)| {
+              %_t530 = u64.shr<wrap>(%k_19, 2:u64<wrap>)
+              %_t531 = u64.mul<wrap>(%_t530, 4:u64<wrap>)
+              %_t532 = u64.mul<wrap>(%_t531, %sy)
+              %_t533 = u64.add<wrap>(%o, %_t532)
+              %_t534 = u64.and(%k_19, 3:u64<wrap>)
+              %_t535 = u64.mul<wrap>(%_t534, 4:u64<wrap>)
+              %_t536 = u64.add<wrap>(%_t533, %_t535)
+              %_t537 = u64.mul<wrap>(%k_19, 16:u64<wrap>)
+              %_t538 = slice.sub(%co, %_t537, 16:u64<wrap>)
+              (%_t539, %s_cu_15) = load<TU>(%cu, %k_19, %s_cu_14)
+              (%s_ly_30, %s_t_15, %s_co_24) = call im_v8_pon<TE, TQ, TR>(%ly, %_t536, %sy, %_t538, %_t539, %t, %s_ly_29, %s_t_14) lend(%s_co_23)
+              yield (continue = true, %s_ly_30, %s_co_24, %s_t_15, %s_cu_15)
+            }
+            yield (%s_ly_28, %s_co_22, %s_t_13, %s_cu_13)
+          }, else = {
+            yield (%s_ly_27, %s_co_17, %s_t_8, %s_cu_8)
+          })
+          yield (%s_ly_31, %s_co_25, %s_t_16, %s_e_4, %s_mo_8, %s_cu_16)
+        })
+        %_t540 = u64.mul<wrap>(%my_1, 8:u64<wrap>)
+        %_t541 = u64.add<wrap>(%_t540, 1:u64<wrap>)
+        %_t542 = u64.mul<wrap>(%_t541, %sc)
+        %_t543 = u64.add<wrap>(%_t542, 8:u64<wrap>)
+        %_t544 = u64.mul<wrap>(%k_11, 8:u64<wrap>)
+        %o_1 = u64.add<wrap>(%_t543, %_t544)
+        %_t546 = u64.gt(%my_1, 0:u64<wrap>)
+        %_t547 = u64.gt(%k_11, 0:u64<wrap>)
+        %s_lu_9 = call im_v8_cuadro<TF>(%lu, %o_1, %sc, 8:u64<wrap>, %muv_2, %_t546, %_t547, %s_lu_8)
+        %_t548 = u64.gt(%my_1, 0:u64<wrap>)
+        %_t549 = u64.gt(%k_11, 0:u64<wrap>)
+        %s_lv_9 = call im_v8_cuadro<TG>(%lv, %o_1, %sc, 8:u64<wrap>, %muv_2, %_t548, %_t549, %s_lv_8)
+        (%s_lu_13, %s_lv_13, %s_co_31, %s_t_22, %s_cu_22) = gamma(%hay_2, then = {
+          (%s_lu_10, %s_lv_10, %s_co_27, %s_t_18, %s_cu_18) = theta_while(max = 4:u64<wrap>, init = (%s_lu_9, %s_lv_9, %s_co_26, %s_t_17, %s_cu_17)) |%k_20, (%s_lu_11, %s_lv_11, %s_co_28, %s_t_19, %s_cu_19)| {
+            %_t550 = u64.shr<wrap>(%k_20, 1:u64<wrap>)
+            %_t551 = u64.mul<wrap>(%_t550, 4:u64<wrap>)
+            %_t552 = u64.mul<wrap>(%_t551, %sc)
+            %_t553 = u64.add<wrap>(%o_1, %_t552)
+            %_t554 = u64.and(%k_20, 1:u64<wrap>)
+            %_t555 = u64.mul<wrap>(%_t554, 4:u64<wrap>)
+            %q_4 = u64.add<wrap>(%_t553, %_t555)
+            %_t557 = u64.mul<wrap>(%k_20, 16:u64<wrap>)
+            %_t558 = u64.add<wrap>(256:u64<wrap>, %_t557)
+            %_t559 = slice.sub(%co, %_t558, 16:u64<wrap>)
+            %_t560 = u64.add<wrap>(16:u64<wrap>, %k_20)
+            (%_t561, %s_cu_20) = load<TU>(%cu, %_t560, %s_cu_19)
+            (%s_lu_12, %s_t_20, %s_co_29) = call im_v8_pon<TF, TQ, TR>(%lu, %q_4, %sc, %_t559, %_t561, %t, %s_lu_11, %s_t_19) lend(%s_co_28)
+            %_t562 = u64.mul<wrap>(%k_20, 16:u64<wrap>)
+            %_t563 = u64.add<wrap>(320:u64<wrap>, %_t562)
+            %_t564 = slice.sub(%co, %_t563, 16:u64<wrap>)
+            %_t565 = u64.add<wrap>(20:u64<wrap>, %k_20)
+            (%_t566, %s_cu_21) = load<TU>(%cu, %_t565, %s_cu_20)
+            (%s_lv_12, %s_t_21, %s_co_30) = call im_v8_pon<TG, TQ, TR>(%lv, %q_4, %sc, %_t564, %_t566, %t, %s_lv_11, %s_t_20) lend(%s_co_29)
+            yield (continue = true, %s_lu_12, %s_lv_12, %s_co_30, %s_t_21, %s_cu_21)
+          }
+          yield (%s_lu_10, %s_lv_10, %s_co_27, %s_t_18, %s_cu_18)
+        }, else = {
+          yield (%s_lu_9, %s_lv_9, %s_co_26, %s_t_17, %s_cu_17)
+        })
+        yield (continue = true, %s_tb_21, %s_k_11, %s_pc_15, %s_ly_32, %s_lu_13, %s_lv_13, %vp_29, %vv_29, %vg_29, %vn_29, %a_19, %s_sp_14, %s_dq_20, %s_mt_10, %s_ml_11, %s_nt_17, %s_nl_16, %s_co_31, %s_t_22, %s_e_17, %s_mo_12, %s_cu_22, %s_fi_5, %pp_5, %pv_5, %pg_5, %pn_5)
+      }
+      %s_es_13 = store<TL>(%es, %b, %pp, %s_es_12)
+      %_t567 = u64.add<wrap>(%b, 1:u64<wrap>)
+      %s_es_14 = store<TL>(%es, %_t567, %pv, %s_es_13)
+      %_t568 = u64.add<wrap>(%b, 2:u64<wrap>)
+      %s_es_15 = store<TL>(%es, %_t568, %pg, %s_es_14)
+      %_t569 = u64.add<wrap>(%b, 3:u64<wrap>)
+      %s_es_16 = store<TL>(%es, %_t569, %pn, %s_es_15)
+      %_t570 = u64.mul<wrap>(%pp, 8:u64<wrap>)
+      %_t571 = u64.sub<wrap>(%_t570, %pn)
+      %_t572 = u64.mul<wrap>(n, 8:u64<wrap>)
+      %_t573 = u64.add<wrap>(%_t572, 8:u64<wrap>)
+      %_t574 = u64.le(%_t571, %_t573)
+      %_t575 = u64.mul<wrap>(%vp_21, 8:u64<wrap>)
+      %_t576 = u64.sub<wrap>(%_t575, %vn_21)
+      %_t577 = u64.mul<wrap>(n, 8:u64<wrap>)
+      %_t578 = u64.add<wrap>(%_t577, 8:u64<wrap>)
+      %_t579 = u64.le(%_t576, %_t578)
+      %ok_3 = bool.and(%_t574, %_t579)
+      %my_2 = u64.add<wrap>(%my_1, 1:u64<wrap>)
+      yield (%s_tb_16, %s_k_4, %s_pc_8, %s_ly_7, %s_lu_7, %s_lv_7, %ok_3, %vp_21, %vv_21, %vg_21, %vn_21, %a_14, %s_sp_10, %s_dq_11, %s_es_16, %s_mt_3, %s_ml_4, %s_nt_3, %s_nl_4, %s_co_3, %s_t_3, %s_e_3, %s_mo_3, %s_cu_3, %s_fi_3, %my_2)
+    }, else = {
+      yield (%s_tb_15, %s_k_3, %s_pc_7, %s_ly_6, %s_lu_6, %s_lv_6, %ok_2, %vp_20, %vv_20, %vg_20, %vn_20, %a_13, %s_sp_9, %s_dq_10, %s_es_8, %s_mt_2, %s_ml_2, %s_nt_2, %s_nl_2, %s_co_2, %s_t_2, %s_e_2, %s_mo_2, %s_cu_2, %s_fi_2, %my_1)
+    })
+    yield (continue = %_t294, %s_tb_22, %s_k_12, %s_pc_16, %s_ly_33, %s_lu_14, %s_lv_14, %ok_4, %vp_30, %vv_30, %vg_30, %vn_30, %a_20, %s_sp_15, %s_dq_21, %s_es_17, %s_mt_11, %s_ml_12, %s_nt_18, %s_nl_17, %s_co_32, %s_t_23, %s_e_18, %s_mo_13, %s_cu_23, %s_fi_6, %my_3)
+  }
+  %_t582 = u64.gt(%_t101, 0:u64<wrap>)
+  %_t583 = bool.and(%ok_1, %_t582)
+  (%mundo_3, %s_ly_45, %s_lu_26, %s_lv_26, %s_sf_12, %s_fi_10, %my_7) = gamma(%_t583, then = {
+    (%bt, %s_bt) = region.alloc<TX>(128:u64<wrap>, u8<wrap>)
+    %_t584 = u64.mul<wrap>(%cw, %ch)
+    (%s_ly_34, %s_lu_15, %s_lv_15, %s_sf_6, %s_fi_7, %my_4, %s_bt_1) = theta_while(max = %_t584, init = (%s_ly_5, %s_lu_5, %s_lv_5, %s_sf_5, %s_fi_1, %my, %s_bt)) |%k_21, (%s_ly_35, %s_lu_16, %s_lv_16, %s_sf_7, %s_fi_8, %my_5, %s_bt_2)| {
+      %my_6 = u64.div<wrap>(%k_21, %cw)
+      %_t586 = u64.mul<wrap>(%my_6, %cw)
+      %mx = u64.sub<wrap>(%k_21, %_t586)
+      (%_t588, %s_fi_9) = load<TV>(%fi, %k_21, %s_fi_8)
+      %z = cast<u64<wrap>>(%_t588)
+      %l = cast<i32<wrap>>(%_t101)
+      %_t591 = u64.eq(%_t51, 1:u64<wrap>)
+      (%s_sf_11, %l_1) = gamma(%_t591, then = {
+        %_t592 = u64.eq(%absol_1, 1:u64<wrap>)
+        (%_t598, %s_sf_10) = gamma(%_t592, then = {
+          %_t593 = u64.and(%z, 3:u64<wrap>)
+          (%_t594, %s_sf_8) = load<TI>(%sf, %_t593, %s_sf_7)
+          yield (%_t594, %s_sf_8)
+        }, else = {
+          %_t595 = u64.and(%z, 3:u64<wrap>)
+          (%_t596, %s_sf_9) = load<TI>(%sf, %_t595, %s_sf_7)
+          %_t597 = i32.add<wrap>(%l, %_t596)
+          yield (%_t597, %s_sf_9)
+        })
+        yield (%s_sf_10, %_t598)
+      }, else = {
+        yield (%s_sf_7, %l)
+      })
+      %_t599 = u64.eq(%_t111, 1:u64<wrap>)
+      %l_3 = gamma(%_t599, then = {
+        %_t600 = u64.and(%z, 4:u64<wrap>)
+        %_t601 = u64.ne(%_t600, 0:u64<wrap>)
+        %_t602 = select(%_t601, %aj4_6, 0:i32<wrap>)
+        %_t603 = i32.add<wrap>(%aj0_5, %_t602)
+        %l_2 = i32.add<wrap>(%l_1, %_t603)
+        yield %l_2
+      }, else = {
+        yield %l_1
+      })
+      %_t605 = i32.max(%l_3, 0:i32<wrap>)
+      %l_4 = i32.min(%_t605, 63:i32<wrap>)
+      %_t607 = i32.gt(%l_4, 0:i32<wrap>)
+      (%s_ly_44, %s_lu_25, %s_lv_25, %s_bt_15, %l_6) = gamma(%_t607, then = {
+        %_t608 = u64.gt(%_t106, 0:u64<wrap>)
+        %il_1 = gamma(%_t608, then = {
+          %_t609 = u64.gt(%_t106, 4:u64<wrap>)
+          %_t610 = i32.shr<wrap>(%l_4, 2:i32<wrap>)
+          %_t611 = i32.shr<wrap>(%l_4, 1:i32<wrap>)
+          %_t612 = select(%_t609, %_t610, %_t611)
+          %_t613 = cast<i32<wrap>>(%_t106)
+          %_t614 = i32.sub<wrap>(9:i32<wrap>, %_t613)
+          %il = i32.min(%_t612, %_t614)
+          yield %il
+        }, else = {
+          yield %l_4
+        })
+        %il_2 = i32.max(%il_1, 1:i32<wrap>)
+        %_t617 = i32.ge(%l_4, 40:i32<wrap>)
+        %_t618 = i32.ge(%l_4, 15:i32<wrap>)
+        %_t619 = select(%_t618, 1:i32<wrap>, 0:i32<wrap>)
+        %hev = select(%_t617, 2:i32<wrap>, %_t619)
+        %_t621 = i32.mul<wrap>(2:i32<wrap>, %l_4)
+        %l_5 = i32.add<wrap>(%_t621, %il_2)
+        %_t623 = u64.mul<wrap>(%my_6, 16:u64<wrap>)
+        %_t624 = u64.add<wrap>(%_t623, 1:u64<wrap>)
+        %_t625 = u64.mul<wrap>(%_t624, %sy)
+        %_t626 = u64.add<wrap>(%_t625, 16:u64<wrap>)
+        %_t627 = u64.mul<wrap>(%mx, 16:u64<wrap>)
+        %o_2 = u64.add<wrap>(%_t626, %_t627)
+        %_t629 = u64.mul<wrap>(%my_6, 8:u64<wrap>)
+        %_t630 = u64.add<wrap>(%_t629, 1:u64<wrap>)
+        %_t631 = u64.mul<wrap>(%_t630, %sc)
+        %_t632 = u64.add<wrap>(%_t631, 8:u64<wrap>)
+        %_t633 = u64.mul<wrap>(%mx, 8:u64<wrap>)
+        %q_5 = u64.add<wrap>(%_t632, %_t633)
+        (%s_ly_36, %s_lu_17, %s_lv_17, %s_bt_3) = theta_while(max = 2:u64<wrap>, init = (%s_ly_35, %s_lu_16, %s_lv_16, %s_bt_2)) |%k_22, (%s_ly_37, %s_lu_18, %s_lv_18, %s_bt_4)| {
+          %_t635 = u64.eq(%k_22, 0:u64<wrap>)
+          %de = select(%_t635, 1:u64<wrap>, %sy)
+          %_t637 = u64.eq(%k_22, 0:u64<wrap>)
+          %dc = select(%_t637, 1:u64<wrap>, %sc)
+          %_t639 = u64.eq(%_t96, 1:u64<wrap>)
+          %fuera = select(%_t639, 0:u64<wrap>, 1:u64<wrap>)
+          %_t641 = u64.eq(%k_22, 0:u64<wrap>)
+          %_t642 = u64.gt(%mx, 0:u64<wrap>)
+          %_t643 = u64.gt(%my_6, 0:u64<wrap>)
+          %_t644 = select(%_t641, %_t642, %_t643)
+          (%s_ly_39, %s_lu_21, %s_lv_21, %s_bt_8) = gamma(%_t644, then = {
+            %_t645 = u64.eq(%k_22, 1:u64<wrap>)
+            %_t646 = i32.add<wrap>(%l_5, 4:i32<wrap>)
+            (%s_ly_38, %s_bt_5) = call im_v8_luma<TE, TX>(%ly, %o_2, %sy, %_t645, %_t646, %il_2, %hev, %fuera, %bt, %s_ly_37, %s_bt_4)
+            %_t647 = u64.eq(%_t96, 0:u64<wrap>)
+            (%s_lu_20, %s_lv_20, %s_bt_7) = gamma(%_t647, then = {
+              %_t648 = u64.eq(%k_22, 1:u64<wrap>)
+              %_t649 = i32.add<wrap>(%l_5, 4:i32<wrap>)
+              (%s_lu_19, %s_lv_19, %s_bt_6) = call im_v8_croma<TF, TG, TX>(%lu, %lv, %q_5, %sc, %_t648, %_t649, %il_2, %hev, 1:u64<wrap>, %bt, %s_lu_18, %s_lv_18, %s_bt_5)
+              yield (%s_lu_19, %s_lv_19, %s_bt_6)
+            }, else = {
+              yield (%s_lu_18, %s_lv_18, %s_bt_5)
+            })
+            yield (%s_ly_38, %s_lu_20, %s_lv_20, %s_bt_7)
+          }, else = {
+            yield (%s_ly_37, %s_lu_18, %s_lv_18, %s_bt_4)
+          })
+          %_t650 = u64.and(%z, 8:u64<wrap>)
+          %_t651 = u64.ne(%_t650, 0:u64<wrap>)
+          (%s_ly_43, %s_lu_24, %s_lv_24, %s_bt_14) = gamma(%_t651, then = {
+            %_t652 = u64.max(1:u64<wrap>, 4:u64<wrap>)
+            %_t653 = u64.sub<wrap>(%_t652, 1:u64<wrap>)
+            (%s_ly_40, %s_bt_9) = theta_while(max = %_t653, init = (%s_ly_39, %s_bt_8)) |%k_23, (%s_ly_41, %s_bt_10)| {
+              %e_1 = u64.add<wrap>(1:u64<wrap>, %k_23)
+              %_t654 = u64.mul<wrap>(%e_1, 4:u64<wrap>)
+              %_t655 = u64.mul<wrap>(%_t654, %de)
+              %_t656 = u64.add<wrap>(%o_2, %_t655)
+              %_t657 = u64.eq(%k_22, 1:u64<wrap>)
+              %_t658 = u64.mul<wrap>(%fuera, 2:u64<wrap>)
+              (%s_ly_42, %s_bt_11) = call im_v8_luma<TE, TX>(%ly, %_t656, %sy, %_t657, %l_5, %il_2, %hev, %_t658, %bt, %s_ly_41, %s_bt_10)
+              yield (continue = true, %s_ly_42, %s_bt_11)
+            }
+            %_t659 = u64.eq(%_t96, 0:u64<wrap>)
+            (%s_lu_23, %s_lv_23, %s_bt_13) = gamma(%_t659, then = {
+              %_t660 = u64.mul<wrap>(4:u64<wrap>, %dc)
+              %_t661 = u64.add<wrap>(%q_5, %_t660)
+              %_t662 = u64.eq(%k_22, 1:u64<wrap>)
+              (%s_lu_22, %s_lv_22, %s_bt_12) = call im_v8_croma<TF, TG, TX>(%lu, %lv, %_t661, %sc, %_t662, %l_5, %il_2, %hev, 2:u64<wrap>, %bt, %s_lu_21, %s_lv_21, %s_bt_9)
+              yield (%s_lu_22, %s_lv_22, %s_bt_12)
+            }, else = {
+              yield (%s_lu_21, %s_lv_21, %s_bt_9)
+            })
+            yield (%s_ly_40, %s_lu_23, %s_lv_23, %s_bt_13)
+          }, else = {
+            yield (%s_ly_39, %s_lu_21, %s_lv_21, %s_bt_8)
+          })
+          yield (continue = true, %s_ly_43, %s_lu_24, %s_lv_24, %s_bt_14)
+        }
+        yield (%s_ly_36, %s_lu_17, %s_lv_17, %s_bt_3, %l_5)
+      }, else = {
+        yield (%s_ly_35, %s_lu_16, %s_lv_16, %s_bt_2, %l_4)
+      })
+      yield (continue = true, %s_ly_44, %s_lu_25, %s_lv_25, %s_sf_11, %s_fi_9, %my_6, %s_bt_15)
+    }
+    %mundo_2 = region.escape(TX -> world, %s_bt_1, %mundo_1)
+    yield (%mundo_2, %s_ly_34, %s_lu_15, %s_lv_15, %s_sf_6, %s_fi_7, %my_4)
+  }, else = {
+    yield (%mundo_1, %s_ly_5, %s_lu_5, %s_lv_5, %s_sf_5, %s_fi_1, %my)
+  })
+  (%s_out_4, %mundo_6, %s_ly_49, %s_lu_30, %s_lv_30) = gamma(%ok_1, then = {
+    %_t663 = u64.add<wrap>(w, 2:u64<wrap>)
+    (%fu, %s_fu) = region.alloc<TY>(%_t663, u8<wrap>)
+    %_t664 = u64.add<wrap>(w, 2:u64<wrap>)
+    (%fv, %s_fv) = region.alloc<TZ>(%_t664, u8<wrap>)
+    %_t665 = u64.add<wrap>(h, 1:u64<wrap>)
+    %alto = u64.shr<wrap>(%_t665, 1:u64<wrap>)
+    (%s_out_1, %s_ly_46, %s_lu_27, %s_lv_27, %s_fu_1, %s_fv_1) = theta_while(max = h, init = (s_out, %s_ly_45, %s_lu_26, %s_lv_26, %s_fu, %s_fv)) |%k_24, (%s_out_2, %s_ly_47, %s_lu_28, %s_lv_28, %s_fu_2, %s_fv_2)| {
+      %r = u64.shr<wrap>(%k_24, 1:u64<wrap>)
+      %_t668 = u64.and(%k_24, 1:u64<wrap>)
+      %_t669 = u64.eq(%_t668, 1:u64<wrap>)
+      %_t670 = u64.add<wrap>(%r, 1:u64<wrap>)
+      %_t671 = u64.sub<wrap>(%alto, 1:u64<wrap>)
+      %_t672 = u64.min(%_t670, %_t671)
+      %_t673 = u64.min(%r, 1:u64<wrap>)
+      %_t674 = u64.sub<wrap>(%r, %_t673)
+      %s = select(%_t669, %_t672, %_t674)
+      %_t676 = u64.add<wrap>(%r, 1:u64<wrap>)
+      %_t677 = u64.mul<wrap>(%_t676, %sc)
+      %_t678 = u64.add<wrap>(%_t677, 8:u64<wrap>)
+      %_t679 = u64.mul<wrap>(%cw, 8:u64<wrap>)
+      %_t680 = slice.sub(%lu, %_t678, %_t679)
+      %_t681 = u64.add<wrap>(%s, 1:u64<wrap>)
+      %_t682 = u64.mul<wrap>(%_t681, %sc)
+      %_t683 = u64.add<wrap>(%_t682, 8:u64<wrap>)
+      %_t684 = u64.mul<wrap>(%cw, 8:u64<wrap>)
+      %_t685 = slice.sub(%lu, %_t683, %_t684)
+      (%s_fu_3, %s_lu_29) = call im_v8_sube<TF, TF, TY>(%_t680, %_t685, w, %fu, %s_fu_2) lend(%s_lu_28)
+      %_t686 = u64.add<wrap>(%r, 1:u64<wrap>)
+      %_t687 = u64.mul<wrap>(%_t686, %sc)
+      %_t688 = u64.add<wrap>(%_t687, 8:u64<wrap>)
+      %_t689 = u64.mul<wrap>(%cw, 8:u64<wrap>)
+      %_t690 = slice.sub(%lv, %_t688, %_t689)
+      %_t691 = u64.add<wrap>(%s, 1:u64<wrap>)
+      %_t692 = u64.mul<wrap>(%_t691, %sc)
+      %_t693 = u64.add<wrap>(%_t692, 8:u64<wrap>)
+      %_t694 = u64.mul<wrap>(%cw, 8:u64<wrap>)
+      %_t695 = slice.sub(%lv, %_t693, %_t694)
+      (%s_fv_3, %s_lv_29) = call im_v8_sube<TG, TG, TZ>(%_t690, %_t695, w, %fv, %s_fv_2) lend(%s_lv_28)
+      %_t696 = u64.add<wrap>(%k_24, 1:u64<wrap>)
+      %_t697 = u64.mul<wrap>(%_t696, %sy)
+      %_t698 = u64.add<wrap>(%_t697, 16:u64<wrap>)
+      %_t699 = slice.sub(%ly, %_t698, w)
+      %_t700 = u64.mul<wrap>(%k_24, w)
+      %_t701 = u64.mul<wrap>(%_t700, 3:u64<wrap>)
+      %_t702 = u64.mul<wrap>(w, 3:u64<wrap>)
+      %_t703 = slice.sub(out, %_t701, %_t702)
+      (%s_out_3, %s_ly_48, %s_fu_4, %s_fv_4) = call im_v8_rgb<TE, TY, TZ, B>(%_t699, %fu, %fv, %_t703, w, %s_out_2) lend(%s_ly_47, %s_fu_3, %s_fv_3)
+      yield (continue = true, %s_out_3, %s_ly_48, %s_lu_29, %s_lv_29, %s_fu_4, %s_fv_4)
+    }
+    %mundo_4 = region.escape(TY -> world, %s_fu_1, %mundo_3)
+    %mundo_5 = region.escape(TZ -> world, %s_fv_1, %mundo_4)
+    yield (%s_out_1, %mundo_5, %s_ly_46, %s_lu_27, %s_lv_27)
+  }, else = {
+    yield (s_out, %mundo_3, %s_ly_45, %s_lu_26, %s_lv_26)
+  })
+  %mundo_7 = region.escape(TA -> world, %s_tb_14, %mundo_6)
+  %mundo_8 = region.escape(TB -> world, %s_k_2, %mundo_7)
+  %mundo_9 = region.escape(TC -> world, %s_kk, %mundo_8)
+  %mundo_10 = region.escape(TD -> world, %s_pc_6, %mundo_9)
+  %mundo_11 = region.escape(TE -> world, %s_ly_49, %mundo_10)
+  %mundo_12 = region.escape(TF -> world, %s_lu_30, %mundo_11)
+  %mundo_13 = region.escape(TG -> world, %s_lv_30, %mundo_12)
+  %mundo_14 = region.escape(TH -> world, %s_sq_6, %mundo_13)
+  %mundo_15 = region.escape(TI -> world, %s_sf_12, %mundo_14)
+  %mundo_16 = region.escape(TJ -> world, %s_sp_8, %mundo_15)
+  %mundo_17 = region.escape(TK -> world, %s_dq_9, %mundo_16)
+  %mundo_18 = region.escape(TL -> world, %s_es_7, %mundo_17)
+  %mundo_19 = region.escape(TM -> world, %s_mt_1, %mundo_18)
+  %mundo_20 = region.escape(TN -> world, %s_ml_1, %mundo_19)
+  %mundo_21 = region.escape(TO -> world, %s_nt_1, %mundo_20)
+  %mundo_22 = region.escape(TP -> world, %s_nl_1, %mundo_21)
+  %mundo_23 = region.escape(TQ -> world, %s_co_1, %mundo_22)
+  %mundo_24 = region.escape(TR -> world, %s_t_1, %mundo_23)
+  %mundo_25 = region.escape(TS -> world, %s_e_1, %mundo_24)
+  %mundo_26 = region.escape(TT -> world, %s_mo_1, %mundo_25)
+  %mundo_27 = region.escape(TU -> world, %s_cu_1, %mundo_26)
+  %mundo_28 = region.escape(TV -> world, %s_fi_10, %mundo_27)
+  return (%ok_1, %s_out_4, %mundo_28)
+}
+
+fn im_v8_q(q: i32<wrap>, m: i32<wrap>) -> (r: u64<wrap>)
+{
+  hint.inline()
+  %_t1 = i32.max(q, 0:i32<wrap>)
+  %_t2 = i32.min(%_t1, m)
+  %_t3 = cast<u64<wrap>>(%_t2)
+  return (%_t3)
+}
+
+fn im_v8_ac<A>(tb: slice<A, shr, u8<wrap>>, q: i32<wrap>) -> (r: i32<wrap>)
+where len(tb) == 3520
+{
+  %_t1 = call im_v8_q(q, 127:i32<wrap>)
+  %_t2 = u64.mul<wrap>(2:u64<wrap>, %_t1)
+  %a = u64.add<wrap>(3140:u64<wrap>, %_t2)
+  %_t4 = cast<i32<wrap>>(tb[%a])
+  %_t5 = u64.add<wrap>(%a, 1:u64<wrap>)
+  %_t6 = cast<i32<wrap>>(tb[%_t5])
+  %_t7 = i32.shl<wrap>(%_t6, 8:i32<wrap>)
+  %_t8 = i32.or(%_t4, %_t7)
+  return (%_t8)
+}
+
+; El modo de un bloque de 4x4, con sus nueve probabilidades.
+fn im_v8_modo<A, B>(x: slice<A, shr, u8<wrap>>, pr: slice<B, shr, u8<wrap>>, vp: u64<wrap>, vv: u64<wrap>, vg: u64<wrap>, vn: u64<wrap>) -> (r0: u64<wrap>, r1: u64<wrap>, r2: u64<wrap>, r3: u64<wrap>, r4: u64<wrap>)
+{
+  %_t1 = cast<u64<wrap>>(pr[0:u64<wrap>])
+  (%_t2, %_t3, %_t4, %_t5, %_t6) = call im_vb<A>(x, %_t1, vp, vv, vg, vn)
+  %_t7 = u64.eq(%_t2, 1:u64<wrap>)
+  (%vp_7, %vv_7, %vg_7, %vn_7, %m_8, %b_6) = gamma(%_t7, then = {
+    %_t8 = cast<u64<wrap>>(pr[1:u64<wrap>])
+    (%_t9, %_t10, %_t11, %_t12, %_t13) = call im_vb<A>(x, %_t8, %_t3, %_t4, %_t5, %_t6)
+    %_t14 = u64.eq(%_t9, 1:u64<wrap>)
+    (%vp_6, %vv_6, %vg_6, %vn_6, %m_7, %b_5) = gamma(%_t14, then = {
+      %_t15 = cast<u64<wrap>>(pr[2:u64<wrap>])
+      (%_t16, %_t17, %_t18, %_t19, %_t20) = call im_vb<A>(x, %_t15, %_t10, %_t11, %_t12, %_t13)
+      %_t21 = u64.eq(%_t16, 1:u64<wrap>)
+      (%vp_5, %vv_5, %vg_5, %vn_5, %m_6, %b_4) = gamma(%_t21, then = {
+        %_t22 = cast<u64<wrap>>(pr[3:u64<wrap>])
+        (%_t23, %_t24, %_t25, %_t26, %_t27) = call im_vb<A>(x, %_t22, %_t17, %_t18, %_t19, %_t20)
+        %_t28 = u64.eq(%_t23, 0:u64<wrap>)
+        (%vp_4, %vv_4, %vg_4, %vn_4, %m_5, %b_3) = gamma(%_t28, then = {
+          %_t29 = cast<u64<wrap>>(pr[4:u64<wrap>])
+          (%_t30, %_t31, %_t32, %_t33, %_t34) = call im_vb<A>(x, %_t29, %_t24, %_t25, %_t26, %_t27)
+          %_t35 = u64.eq(%_t30, 1:u64<wrap>)
+          (%vp_1, %vv_1, %vg_1, %vn_1, %m_1, %b) = gamma(%_t35, then = {
+            %_t36 = cast<u64<wrap>>(pr[5:u64<wrap>])
+            (%_t37, %_t38, %_t39, %_t40, %_t41) = call im_vb<A>(x, %_t36, %_t31, %_t32, %_t33, %_t34)
+            %m = u64.add<wrap>(4:u64<wrap>, %_t37)
+            yield (%_t38, %_t39, %_t40, %_t41, %m, %_t37)
+          }, else = {
+            yield (%_t31, %_t32, %_t33, %_t34, 3:u64<wrap>, %_t30)
+          })
+          yield (%vp_1, %vv_1, %vg_1, %vn_1, %m_1, %b)
+        }, else = {
+          %_t43 = cast<u64<wrap>>(pr[6:u64<wrap>])
+          (%_t44, %_t45, %_t46, %_t47, %_t48) = call im_vb<A>(x, %_t43, %_t24, %_t25, %_t26, %_t27)
+          %_t49 = u64.eq(%_t44, 1:u64<wrap>)
+          (%vp_3, %vv_3, %vg_3, %vn_3, %m_4, %b_2) = gamma(%_t49, then = {
+            %_t50 = cast<u64<wrap>>(pr[7:u64<wrap>])
+            (%_t51, %_t52, %_t53, %_t54, %_t55) = call im_vb<A>(x, %_t50, %_t45, %_t46, %_t47, %_t48)
+            %_t56 = u64.eq(%_t51, 1:u64<wrap>)
+            (%vp_2, %vv_2, %vg_2, %vn_2, %m_3, %b_1) = gamma(%_t56, then = {
+              %_t57 = cast<u64<wrap>>(pr[8:u64<wrap>])
+              (%_t58, %_t59, %_t60, %_t61, %_t62) = call im_vb<A>(x, %_t57, %_t52, %_t53, %_t54, %_t55)
+              %m_2 = u64.add<wrap>(8:u64<wrap>, %_t58)
+              yield (%_t59, %_t60, %_t61, %_t62, %m_2, %_t58)
+            }, else = {
+              yield (%_t52, %_t53, %_t54, %_t55, 7:u64<wrap>, %_t51)
+            })
+            yield (%vp_2, %vv_2, %vg_2, %vn_2, %m_3, %b_1)
+          }, else = {
+            yield (%_t45, %_t46, %_t47, %_t48, 6:u64<wrap>, %_t44)
+          })
+          yield (%vp_3, %vv_3, %vg_3, %vn_3, %m_4, %b_2)
+        })
+        yield (%vp_4, %vv_4, %vg_4, %vn_4, %m_5, %b_3)
+      }, else = {
+        yield (%_t17, %_t18, %_t19, %_t20, 2:u64<wrap>, %_t16)
+      })
+      yield (%vp_5, %vv_5, %vg_5, %vn_5, %m_6, %b_4)
+    }, else = {
+      yield (%_t10, %_t11, %_t12, %_t13, 1:u64<wrap>, %_t9)
+    })
+    yield (%vp_6, %vv_6, %vg_6, %vn_6, %m_7, %b_5)
+  }, else = {
+    yield (%_t3, %_t4, %_t5, %_t6, 0:u64<wrap>, %_t2)
+  })
+  return (%m_8, %vp_7, %vv_7, %vg_7, %vn_7)
+}
+
+; ----- El envoltorio RIFF -----
+; Dónde está el trozo con la imagen, o con el primer cuadro de una animación, y cuánto mide; al final si no hay.
+fn im_webp_busca<A>(x: slice<A, shr, u8<wrap>>) -> (r0: u64<wrap>, r1: u64<wrap>)
+{
+  %_t1 = call im_be4<A>(x, 0:u64<wrap>)
+  %_t2 = u64.eq(%_t1, 1380533830:u64<wrap>)
+  %_t5 = gamma(%_t2, then = {
+    %_t3 = call im_be4<A>(x, 8:u64<wrap>)
+    %_t4 = u64.eq(%_t3, 1464156752:u64<wrap>)
+    yield %_t4
+  }, else = {
+    yield false
+  })
+  (%p, %sigue, %hay) = theta_while(max = 4611686018427387904:u64<wrap>, init = (12:u64<wrap>, %_t5, false)) |%k, (%p_1, %sigue_1, %hay_1)| {
+    (%p_4, %sigue_3, %hay_3) = gamma(%sigue_1, then = {
+      %q = call im_be4<A>(x, %p_1)
+      %_t7 = u64.add<wrap>(%p_1, 4:u64<wrap>)
+      %n = call im_le4<A>(x, %_t7)
+      %_t9 = u64.eq(%q, 1448097824:u64<wrap>)
+      %_t10 = u64.eq(%q, 1448097868:u64<wrap>)
+      %hay_2 = bool.or(%_t9, %_t10)
+      %_t12 = bool.not(%hay_2)
+      %p_3 = gamma(%_t12, then = {
+        %_t13 = u64.eq(%q, 1095650630:u64<wrap>)
+        %_t14 = u64.add<wrap>(8:u64<wrap>, %n)
+        %_t15 = u64.and(%n, 1:u64<wrap>)
+        %_t16 = u64.add<wrap>(%_t14, %_t15)
+        %_t17 = select(%_t13, 24:u64<wrap>, %_t16)
+        %p_2 = u64.add<wrap>(%p_1, %_t17)
+        yield %p_2
+      }, else = {
+        yield %p_1
+      })
+      %_t19 = bool.not(%hay_2)
+      %_t20 = u64.add<wrap>(%p_3, 8:u64<wrap>)
+      %_t21 = slice.len(x)
+      %_t22 = u64.lt(%_t20, %_t21)
+      %sigue_2 = bool.and(%_t19, %_t22)
+      yield (%p_3, %sigue_2, %hay_2)
+    }, else = {
+      yield (%p_1, %sigue_1, %hay_1)
+    })
+    yield (continue = %sigue_1, %p_4, %sigue_3, %hay_3)
+  }
+  %_t24 = slice.len(x)
+  %_t25 = select(%hay, %p, %_t24)
+  %_t28 = gamma(%hay, then = {
+    %_t26 = u64.add<wrap>(%p, 4:u64<wrap>)
+    %_t27 = call im_le4<A>(x, %_t26)
+    yield %_t27
+  }, else = {
+    yield 0:u64<wrap>
+  })
+  return (%_t25, %_t28)
+}
+
+fn im_webp_mide<A>(x: slice<A, shr, u8<wrap>>) -> (r0: u64<wrap>, r1: u64<wrap>)
+{
+  (%_t1, %_t2) = call im_webp_busca<A>(x)
+  %_t3 = u64.add<wrap>(%_t1, 9:u64<wrap>)
+  %a = call im_le4<A>(x, %_t3)
+  %_t5 = u64.add<wrap>(%_t1, 3:u64<wrap>)
+  %_t6 = call im_u8<A>(x, %_t5)
+  %l = u64.eq(%_t6, 76:u64<wrap>)
+  %_t13 = gamma(%l, then = {
+    %_t8 = u64.and(%a, 16383:u64<wrap>)
+    %_t9 = u64.add<wrap>(%_t8, 1:u64<wrap>)
+    yield %_t9
+  }, else = {
+    %_t10 = u64.add<wrap>(%_t1, 14:u64<wrap>)
+    %_t11 = call im_le2<A>(x, %_t10)
+    %_t12 = u64.and(%_t11, 16383:u64<wrap>)
+    yield %_t12
+  })
+  %_t20 = gamma(%l, then = {
+    %_t14 = u64.shr<wrap>(%a, 14:u64<wrap>)
+    %_t15 = u64.and(%_t14, 16383:u64<wrap>)
+    %_t16 = u64.add<wrap>(%_t15, 1:u64<wrap>)
+    yield %_t16
+  }, else = {
+    %_t17 = u64.add<wrap>(%_t1, 16:u64<wrap>)
+    %_t18 = call im_le2<A>(x, %_t17)
+    %_t19 = u64.and(%_t18, 16383:u64<wrap>)
+    yield %_t19
+  })
+  %_t21 = call im_be4<A>(x, 12:u64<wrap>)
+  %_t22 = u64.ne(%_t21, 1448097880:u64<wrap>)
+  %_t30 = gamma(%_t22, then = {
+    yield true
+  }, else = {
+    %_t23 = call im_le2<A>(x, 24:u64<wrap>)
+    %_t24 = u64.add<wrap>(%_t23, 1:u64<wrap>)
+    %_t25 = u64.eq(%_t24, %_t13)
+    %_t29 = gamma(%_t25, then = {
+      %_t26 = call im_le2<A>(x, 27:u64<wrap>)
+      %_t27 = u64.add<wrap>(%_t26, 1:u64<wrap>)
+      %_t28 = u64.eq(%_t27, %_t20)
+      yield %_t28
+    }, else = {
+      yield false
+    })
+    yield %_t29
+  })
+  %_t31 = slice.len(x)
+  %_t32 = u64.lt(%_t1, %_t31)
+  %_t33 = bool.and(%_t30, %_t32)
+  %_t34 = select(%_t33, %_t20, 0:u64<wrap>)
+  return (%_t34, %_t13)
+}
+
+fn im_webp<A, B>(x: slice<A, shr, u8<wrap>>, h: u64<wrap>, w: u64<wrap>, y: slice<B, mut, u8<wrap>>, s_y: st<B>, mundo: st<world>) -> (r: bool, s_y': st<B>, mundo': st<world>)
+where disjoint(A, B)
+{
+  (%_t1, %_t2) = call im_webp_busca<A>(x)
+  %_t3 = slice.len(x)
+  %_t4 = u64.add<wrap>(%_t1, 8:u64<wrap>)
+  %_t5 = slice.len(x)
+  %_t6 = u64.min(%_t4, %_t5)
+  %_t7 = u64.sub<wrap>(%_t3, %_t6)
+  %n = u64.min(%_t2, %_t7)
+  %_t9 = u64.add<wrap>(%n, 24:u64<wrap>)
+  (%z, %s_z) = region.alloc<TA>(%_t9, u8<wrap>)
+  %_t10 = u64.add<wrap>(%_t1, 8:u64<wrap>)
+  %_t11 = slice.sub(x, %_t10, %n)
+  %_t12 = slice.sub(%z, 0:u64<wrap>, %n)
+  %s_z_1 = call im_copia<A, TA>(%_t11, %_t12, %s_z)
+  %_t13 = u64.add<wrap>(%_t1, 3:u64<wrap>)
+  %_t14 = call im_u8<A>(x, %_t13)
+  %l = u64.eq(%_t14, 76:u64<wrap>)
+  (%s_y_8, %mundo_5, %s_z_8, %ok_1) = gamma(%l, then = {
+    %_t16 = u64.mul<wrap>(w, h)
+    (%a, %s_a) = region.alloc<TB>(%_t16, u32<wrap>)
+    (%_t17, %s_z_2) = call im_u8<TA>(%z, 0:u64<wrap>) lend(%s_z_1)
+    %_t18 = u64.eq(%_t17, 47:u64<wrap>)
+    (%_t22, %s_z_4) = gamma(%_t18, then = {
+      (%_t19, %s_z_3) = call im_u8<TA>(%z, 4:u64<wrap>) lend(%s_z_2)
+      %_t20 = u64.shr<wrap>(%_t19, 5:u64<wrap>)
+      %_t21 = u64.eq(%_t20, 0:u64<wrap>)
+      yield (%_t21, %s_z_3)
+    }, else = {
+      yield (false, %s_z_2)
+    })
+    (%mundo_2, %s_z_6, %ok, %s_a_2) = gamma(%_t22, then = {
+      (%_t23, %s_a_1, %mundo_1, %s_z_5) = call im_vl<TA, TB>(%z, %n, w, h, %a, %s_a, mundo) lend(%s_z_4)
+      yield (%mundo_1, %s_z_5, %_t23, %s_a_1)
+    }, else = {
+      yield (mundo, %s_z_4, %_t22, %s_a)
+    })
+    (%s_y_6, %s_a_6) = gamma(%ok, then = {
+      %_t24 = u64.mul<wrap>(w, h)
+      %_t25 = u64.mul<wrap>(%_t24, 3:u64<wrap>)
+      %_t26 = slice.sub(y, 0:u64<wrap>, %_t25)
+      %_t27 = u64.mul<wrap>(w, h)
+      (%s_y_1, %s_a_3) = theta_while(max = %_t27, init = (s_y, %s_a_2)) |%k, (%s_y_2, %s_a_4)| {
+        (%_t28, %s_a_5) = load<TB>(%a, %k, %s_a_4)
+        %_t29 = u64.mul<wrap>(%k, 3:u64<wrap>)
+        %_t30 = u32.shr<wrap>(%_t28, 16:u32<wrap>)
+        %_t31 = cast<u8<wrap>>(%_t30)
+        %s_y_3 = store<B>(%_t26, %_t29, %_t31, %s_y_2)
+        %_t32 = u64.mul<wrap>(%k, 3:u64<wrap>)
+        %_t33 = u64.add<wrap>(%_t32, 1:u64<wrap>)
+        %_t34 = u32.shr<wrap>(%_t28, 8:u32<wrap>)
+        %_t35 = cast<u8<wrap>>(%_t34)
+        %s_y_4 = store<B>(%_t26, %_t33, %_t35, %s_y_3)
+        %_t36 = u64.mul<wrap>(%k, 3:u64<wrap>)
+        %_t37 = u64.add<wrap>(%_t36, 2:u64<wrap>)
+        %_t38 = cast<u8<wrap>>(%_t28)
+        %s_y_5 = store<B>(%_t26, %_t37, %_t38, %s_y_4)
+        yield (continue = true, %s_y_5, %s_a_5)
+      }
+      yield (%s_y_1, %s_a_3)
+    }, else = {
+      yield (s_y, %s_a_2)
+    })
+    %mundo_3 = region.escape(TB -> world, %s_a_6, %mundo_2)
+    yield (%s_y_6, %mundo_3, %s_z_6, %ok)
+  }, else = {
+    (%_t39, %s_y_7, %mundo_4, %s_z_7) = call im_v8<TA, B>(%z, %n, w, h, y, s_y, mundo) lend(%s_z_1)
+    yield (%s_y_7, %mundo_4, %s_z_7, %_t39)
+  })
+  %mundo_6 = region.escape(TA -> world, %s_z_8, %mundo_5)
+  return (%ok_1, %s_y_8, %mundo_6)
+}

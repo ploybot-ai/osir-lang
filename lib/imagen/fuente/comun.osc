@@ -1,0 +1,50 @@
+// El byte p de x, o 0 si no hay tantos.
+fn im_u8(x: [u8], p) -> u64 inline {
+  return p < len(x) ? u64(x[p]) : 0
+}
+
+fn im_le2(x: [u8], p) -> u64 { return im_u8(x, p) | im_u8(x, p + 1) << 8 }
+
+fn im_le4(x: [u8], p) -> u64 { return im_le2(x, p) | im_le2(x, p + 2) << 16 }
+
+fn im_be2(x: [u8], p) -> u64 { return im_u8(x, p) << 8 | im_u8(x, p + 1) }
+
+fn im_be4(x: [u8], p) -> u64 { return im_be2(x, p) << 16 | im_be2(x, p + 2) }
+
+// Ocho bytes seguidos, que tienen que estar: el primero en los bits bajos.
+fn im_w64(x: [u8], p) -> u64 inline {
+  o = x[p..+8]
+  return u64(o[0]) | u64(o[1]) << 8 | u64(o[2]) << 16 | u64(o[3]) << 24 | u64(o[4]) << 32 | u64(o[5]) << 40 | u64(o[6]) << 48 | u64(o[7]) << 56
+}
+
+// Y con el primero en los altos.
+fn im_wb64(x: [u8], p) -> u64 inline {
+  o = x[p..+8]
+  return u64(o[0]) << 56 | u64(o[1]) << 48 | u64(o[2]) << 40 | u64(o[3]) << 32 | u64(o[4]) << 24 | u64(o[5]) << 16 | u64(o[6]) << 8 | u64(o[7])
+}
+
+fn im_p64(y: mut [u8], p, v) inline {
+  o = y[p..+8]
+  o[0] = u8(v)
+  o[1] = u8(v >> 8)
+  o[2] = u8(v >> 16)
+  o[3] = u8(v >> 24)
+  o[4] = u8(v >> 32)
+  o[5] = u8(v >> 40)
+  o[6] = u8(v >> 48)
+  o[7] = u8(v >> 56)
+}
+
+fn im_copia(x: [u8], y: mut [u8]) {
+  n = min(len(x), len(y))
+  a = x[0..+n]
+  b = y[0..+n]
+  for i in 0..n { b[i] = a[i] }
+}
+
+fn im_llena(y: mut [u8], v: u8) {
+  for i in 0..len(y) { y[i] = v }
+}
+
+// Entre 0 y 255.
+fn im_c8(v: i32) -> u8 inline { return u8(min(max(v, 0), 255)) }

@@ -1,0 +1,1300 @@
+// ----- JPEG 2000 (ITU T.800): JP2 y flujo suelto -----
+//
+// `par` guarda 160 números por componente: 0 niveles, 1 y 2 el tamaño de los bloques, 3 su estilo, 4 si es la transformada entera, 5 y 6 la
+// cuantización y sus bits de guarda, 7 la región de interés, 8..41 los precintos de cada resolución, 48..145 los pasos (exponente y mantisa)
+// y 146 y 147 si los puso la cabecera propia del componente.
+// `gp`: 0 el orden de los paquetes, 1 capas, 2 si hay transformada de color, 3 las marcas de paquete y 4 si ya se ha leído un orden propio.
+
+// Dónde empieza el flujo, o el final si no está. En d: 0 el espacio de color, 1 la paleta, 2 su reparto y 3 cuánto ocupa este.
+fn im_j2_cajas(x: [u8], d: mut [u64; 4]) -> u64 {
+  p = im_be4(x, 0) == 0xff4fff51 ? 0 : 12
+  sigue = p > 0 && im_be4(x, 4) == 0x6a502020
+  r = p == 0 ? 0 : len(x)
+  while sigue {
+    n = im_be4(x, p)
+    t = im_be4(x, p + 4)
+    k = n == 1 ? 16 : 8
+    if n == 1 { n = im_be4(x, p + 8) << 32 | im_be4(x, p + 12) }
+    if t == 0x6a703263 {
+      r = p + k
+      sigue = false
+    } else if t == 0x6a703268 { p += k } else {
+      if t == 0x636f6c72 && im_u8(x, p + k) == 1 && d[0] == 0 { d[0] = im_be4(x, p + k + 3) } else if t == 0x70636c72 { d[1] = p + k } else if t == 0x636d6170 {
+        d[2] = p + k
+        d[3] = n - k
+      }
+      sigue = n >= k && n < len(x) - p
+      p += sigue ? n : 0
+    }
+  }
+  return im_be4(x, r) == 0xff4fff51 ? r : len(x)
+}
+
+fn im_j2_mide(x: [u8]) -> u64, u64 {
+  d = new [u64; 4]
+  p = im_j2_cajas(x, d)
+  w = im_be4(x, p + 8)
+  h = im_be4(x, p + 12)
+  return h - min(im_be4(x, p + 20), h), w - min(im_be4(x, p + 16), w)
+}
+
+// Lo que dice de un componente un COD o un COC.
+fn im_j2_forma(x: [u8], p, propios: bool, q: mut [u32]) -> bool {
+  nl = im_u8(x, p)
+  a = (im_u8(x, p + 1) & 15) + 2
+  b = (im_u8(x, p + 2) & 15) + 2
+  q[0] = u32(nl)
+  q[1] = u32(a)
+  q[2] = u32(b)
+  q[3] = u32(im_u8(x, p + 3))
+  q[4] = u32(im_u8(x, p + 4))
+  ok = nl <= 32 && a <= 10 && b <= 10 && a + b <= 12 && q[3] < 64 && q[4] < 2
+  for i in 0..33 {
+    v = propios ? im_u8(x, p + 5 + min(i, nl)) : 255
+    ok = ok && (i == 0 || v & 15 > 0 && v >> 4 > 0)
+    q[8 + i] = u32(v)
+  }
+  return ok
+}
+
+// Y un QCD o un QCC, de `n` bytes.
+fn im_j2_pasos(x: [u8], p, n, q: mut [u32]) -> bool {
+  s = im_u8(x, p)
+  t = s & 31
+  q[5] = u32(t)
+  q[6] = u32(s >> 5)
+  a = im_be2(x, p + 1)
+  for i in 0..97 {
+    k = i == 0 ? 0 : (i - 1) / 3
+    v = t == 1 ? (a >> 11) - min(k, a >> 11) << 11 | a & 2047 : 0
+    if t == 0 && i + 1 < n { v = im_u8(x, p + 1 + i) >> 3 << 11 } else if t == 2 && i * 2 + 2 < n { v = im_be2(x, p + 1 + i * 2) }
+    q[48 + i] = u32(v)
+  }
+  return t < 3
+}
+
+// Lee marcadores hasta el que empieza una tesela o sus datos. Da dónde está.
+fn im_j2_cabecera(x: [u8], p0, nc, par: mut [u32], gp: mut [u64; 8], po: mut [u64; 264]) -> bool, u64 {
+  p = p0
+  ok = true
+  sigue = true
+  while sigue {
+    m = im_be2(x, p)
+    n = im_be2(x, p + 2)
+    q = p + 4
+    if m == 0xff90 || m == 0xff93 { sigue = false } else {
+      ok = m >= 0xff50 && m < 0xff80 && n >= 2 && p + 2 + n <= len(x) && m != 0xff50 && m != 0xff60 && m != 0xff61
+      if m == 0xff52 {
+        gp[3] = im_u8(x, q)
+        gp[0] = im_u8(x, q + 1)
+        gp[1] = im_be2(x, q + 2)
+        gp[2] = im_u8(x, q + 4)
+        ok = ok && gp[0] < 5 && gp[1] > 0
+        for c in 0..nc {
+          if par[c * 160 + 146] == 0 { ok = im_j2_forma(x, q + 5, gp[3] & 1 == 1, par[c * 160..+160]) && ok }
+        }
+      } else if m == 0xff5c {
+        for c in 0..nc {
+          if par[c * 160 + 147] == 0 { ok = im_j2_pasos(x, q, n - 2, par[c * 160..+160]) && ok }
+        }
+      } else if m == 0xff53 || m == 0xff5d || m == 0xff5e {
+        c = im_u8(x, q)
+        ok = ok && c < nc
+        if ok {
+          z = par[c * 160..+160]
+          if m == 0xff53 {
+            z[146] = 1
+            ok = im_j2_forma(x, q + 2, im_u8(x, q + 1) & 1 == 1, z)
+          } else if m == 0xff5d {
+            z[147] = 1
+            ok = im_j2_pasos(x, q + 1, n - 3, z)
+          } else {
+            z[7] = u32(im_u8(x, q + 2))
+            ok = z[7] < 31
+          }
+        }
+      } else if m == 0xff5f {
+        if gp[4] == 0 { po[0] = 0 }
+        gp[4] = 1
+        k = (n - 2) / 7
+        ok = ok && po[0] + k <= 32
+        if ok {
+          for i in 0..k {
+            o = po[8 + (po[0] + i) * 8..+8]
+            e = q + i * 7
+            o[0] = im_u8(x, e)
+            o[1] = im_u8(x, e + 1)
+            o[2] = im_be2(x, e + 2)
+            o[3] = im_u8(x, e + 4)
+            o[4] = im_u8(x, e + 5)
+            o[5] = im_u8(x, e + 6)
+          }
+          po[0] += k
+        }
+      }
+      sigue = ok
+      p += 2 + n
+    }
+  }
+  return ok, p
+}
+
+// a / 2^s y a / b, hacia arriba.
+fn im_csh(a, s) -> u64 inline { return a + (1 << s) - 1 >> s }
+
+fn im_cdi(a, b) -> u64 inline { return (a + b - 1) / b }
+
+// Reparte las resoluciones en precintos y estos en bloques. Con `fase` a falso solo cuenta. Da cuántos bloques y nodos de árbol hay.
+//
+// `re`, 16 números por resolución: 0..4 su rectángulo, 4 y 5 el tamaño del precinto, 6 y 7 cuántos hay y 8 el primero.
+// `pr`, 16 por precinto: 0 la capa que toca, y por banda 1 y 2 sus bloques a lo ancho y a lo alto, 3 el primero y 4 su primer nodo.
+// `cb`, 12 por bloque: 0 y 1 dónde va, 2 y 3 su tamaño, 4 sus planos de bits, 5 los bits de la longitud, 6 pasadas, 7 y 8 su primer trozo de
+// datos y el último, 9 sus bytes, 10 su banda y 11 si ya ha salido.
+fn im_j2_monta(fase: bool, nc, par: [u32], tc: [u64; 16], re: [u64], pr: mut [u32], cb: mut [u32]) -> u64, u64 {
+  nb = 0
+  nn = 0
+  for c in 0..nc {
+    nl = u64(par[c * 160])
+    for r in 0..nl + 1 {
+      z = re[(c * 33 + r) * 16..+16]
+      s = r == 0 ? 0 : 1
+      niv = r == 0 ? nl : nl - r + 1
+      ax = z[4] - s
+      ay = z[5] - s
+      bx = min(u64(par[c * 160 + 1]), ax)
+      by = min(u64(par[c * 160 + 2]), ay)
+      for k in 0..z[6] * z[7] {
+        gy = (z[1] >> z[5]) + k / z[6]
+        gx = (z[0] >> z[4]) + k % z[6]
+        for b in 0..1 + 2 * s {
+          ox = r > 0 && b != 1 ? 1 : 0
+          oy = r > 0 && b > 0 ? 1 : 0
+          m = niv > 0 ? 1 << niv - 1 : 0
+          x0 = tc[c * 4] + (1 << niv) - 1 - ox * m >> niv
+          y0 = tc[c * 4 + 1] + (1 << niv) - 1 - oy * m >> niv
+          x1 = tc[c * 4 + 2] + (1 << niv) - 1 - ox * m >> niv
+          y1 = tc[c * 4 + 3] + (1 << niv) - 1 - oy * m >> niv
+          u0 = max(gx << ax, x0)
+          v0 = max(gy << ay, y0)
+          u1 = min(gx + 1 << ax, x1)
+          v1 = min(gy + 1 << ay, y1)
+          hay = u1 > u0 && v1 > v0
+          cw = hay ? im_csh(u1, bx) - (u0 >> bx) : 0
+          ch = hay ? im_csh(v1, by) - (v0 >> by) : 0
+          if fase {
+            o = pr[(z[8] + k) * 16 + 1 + b * 4..+4]
+            o[0] = u32(cw)
+            o[1] = u32(ch)
+            o[2] = u32(nb)
+            o[3] = u32(nn)
+            for i in 0..cw * ch {
+              px = (u0 >> bx) + i % cw
+              py = (v0 >> by) + i / cw
+              a0 = max(px << bx, u0)
+              b0 = max(py << by, v0)
+              q = cb[(nb + i) * 12..+12]
+              q[0] = u32(a0 - x0 + (ox == 1 ? re[(c * 33 + r - 1) * 16 + 2] - re[(c * 33 + r - 1) * 16] : 0))
+              q[1] = u32(b0 - y0 + (oy == 1 ? re[(c * 33 + r - 1) * 16 + 3] - re[(c * 33 + r - 1) * 16 + 1] : 0))
+              q[2] = u32(min(px + 1 << bx, u1) - a0)
+              q[3] = u32(min(py + 1 << by, v1) - b0)
+              q[10] = u32(c * 128 + (r == 0 ? 0 : 3 * r - 2 + b))
+            }
+          }
+          nb += cw * ch
+          sigue = hay
+          while sigue {
+            nn += cw * ch
+            sigue = cw > 1 || ch > 1
+            cw = cw + 1 >> 1
+            ch = ch + 1 >> 1
+          }
+        }
+      }
+    }
+  }
+  return nb, nn
+}
+
+// ----- Los paquetes -----
+
+group H = hp, hb, hn
+group HH = u64, u64, u64
+
+fn im_j2_bit(d: [u8], @H) -> u64, @HH inline {
+  p = hp
+  b = hb
+  n = hn
+  if n == 0 {
+    n = b == 255 ? 7 : 8
+    b = im_u8(d, p)
+    p += 1
+  }
+  return b >> n - 1 & 1, p, b, n - 1
+}
+
+fn im_j2_bits(d: [u8], n, @H) -> u64, @HH {
+  r = 0
+  for i in 0..n {
+    b, @H = im_j2_bit(d, @H)
+    r = r << 1 | b
+  }
+  return r, @H
+}
+
+// Baja por el árbol de w x h desde la raíz hasta la hoja: 1 si su valor es menor que `tope`. Cada nodo guarda si ya se sabe y por dónde va.
+fn im_j2_arbol(d: [u8], no: mut [u32], n0, k, w, h, cx, cy, tope, @H) -> u64, @HH {
+  nl = 0
+  off = 0
+  a = w
+  b = h
+  sigue = true
+  while sigue {
+    off += a * b
+    sigue = a > 1 || b > 1
+    if sigue {
+      nl += 1
+      a = a + 1 >> 1
+      b = b + 1 >> 1
+    }
+  }
+  m = 0
+  r = 0
+  for j in 0..nl + 1 {
+    l = nl - j
+    a = im_csh(w, l)
+    off -= a * im_csh(h, l)
+    o = no[(n0 + off + (cy >> l) * a + (cx >> l)) * 4 + k..+2]
+    m = max(m, u64(o[1]))
+    r = u64(o[0])
+    while m < tope && r == 0 {
+      r, @H = im_j2_bit(d, @H)
+      m += 1 - r
+    }
+    o[0] = u32(r)
+    o[1] = u32(m)
+  }
+  return r == 1 && m < tope ? 1 : 0, @H
+}
+
+// Lee un paquete. `tr`, 4 números por trozo: dónde empieza, cuánto mide, sus pasadas (más 65536 si abre un tramo) y el siguiente.
+fn im_j2_paquete(d: [u8], n, p0, marcas, capa, pr: [u32], b0, q: [u32], cb: mut [u32], no: mut [u32], tr: mut [u32], t0) -> bool, u64, u64 {
+  ok = true
+  hp = p0
+  if marcas & 2 == 2 && im_be2(d, hp) == 0xff91 { hp += 6 }
+  hb = 0
+  hn = 0
+  nt = t0
+  hay, @H = im_j2_bit(d, @H)
+  estilo = u64(q[3])
+  for b in 0..(b0 == 0 ? 1 : 3) {
+    w = u64(pr[1 + b * 4])
+    h = u64(pr[2 + b * 4])
+    planos = u64(q[48 + b0 + b] >> 11) + u64(q[6])
+    i = 0
+    while ok && hay == 1 && i < w * h {
+      z = cb[(u64(pr[3 + b * 4]) + i) * 12..+12]
+      nodo = u64(pr[4 + b * 4])
+      esta = 0
+      if z[11] == 1 { esta, @H = im_j2_bit(d, @H) } else {
+        esta, @H = im_j2_arbol(d, no, nodo, 0, w, h, i % w, i / w, capa + 1, @H)
+        if esta == 1 {
+          k = 1
+          v, @H = im_j2_arbol(d, no, nodo, 2, w, h, i % w, i / w, k, @H)
+          while v == 0 && k <= planos {
+            k += 1
+            v, @H = im_j2_arbol(d, no, nodo, 2, w, h, i % w, i / w, k, @H)
+          }
+          ok = k <= planos && planos - k + u64(q[7]) < 31
+          z[4] = u32(planos - min(k, planos))
+          z[5] = 3
+          z[11] = 1
+        }
+      }
+      if esta == 1 && ok {
+        np = 1
+        v, @H = im_j2_bit(d, @H)
+        if v == 1 {
+          v, @H = im_j2_bit(d, @H)
+          np = 2
+          if v == 1 {
+            v, @H = im_j2_bits(d, 2, @H)
+            np = 3 + v
+            if v == 3 {
+              v, @H = im_j2_bits(d, 5, @H)
+              np = 6 + v
+              if v == 31 {
+                v, @H = im_j2_bits(d, 7, @H)
+                np = 37 + v
+              }
+            }
+          }
+        }
+        v, @H = im_j2_bit(d, @H)
+        while v == 1 && z[5] < 33 {
+          z[5] += 1
+          v, @H = im_j2_bit(d, @H)
+        }
+        ok = z[5] < 33 && u64(z[6]) + np < 400
+        while ok && np > 0 {
+          // Cuántas pasadas caben en el tramo abierto y si empieza otro.
+          a = u64(z[6])
+          c = a < 10 ? 0 : (a - 10) % 3
+          cabe = 400
+          nuevo = a == 0
+          if estilo & 4 == 4 {
+            cabe = 1
+            nuevo = true
+          } else if estilo & 1 == 1 {
+            cabe = a < 10 ? 10 - a : c == 0 ? 2 : 1
+            nuevo = a == 0 || a >= 10 && c != 1
+          }
+          m = min(np, cabe)
+          v, @H = im_j2_bits(d, u64(z[5]) + 63 - clz(m), @H)
+          ok = v <= n && nt * 4 + 4 <= len(tr)
+          if ok {
+            o = tr[nt * 4..+4]
+            o[1] = u32(v)
+            o[2] = u32(m) + (nuevo ? 65536 : 0)
+            o[3] = 0
+            nt += 1
+            if z[7] == 0 { z[7] = u32(nt) } else { tr[u64(z[8] - 1) * 4 + 3] = u32(nt) }
+            z[8] = u32(nt)
+            z[6] += u32(m)
+            z[9] += u32(v)
+            np -= m
+          }
+        }
+      }
+      i += 1
+    }
+  }
+  if hb == 255 { hp += 1 }
+  if marcas & 4 == 4 && im_be2(d, hp) == 0xff92 { hp += 2 }
+  // Los datos van detrás, en el mismo orden.
+  for t in t0..nt {
+    tr[t * 4] = u32(hp)
+    hp += u64(tr[t * 4 + 1])
+  }
+  return ok && hp <= n, hp, nt
+}
+
+// Todos los paquetes de una tesela, en el orden que diga.
+fn im_j2_paquetes(d: [u8], n, nc, par: [u32], gp: [u64; 8], po: [u64; 264], co: [u64; 32], te: [u64; 4], re: [u64], pr: mut [u32], cb: mut [u32], no: mut [u32], tr: mut [u32]) -> bool {
+  ok = true
+  p = 0
+  nt = 0
+  for v in 0..max(po[0], 1) {
+    o = po[8 + v * 8..+8]
+    hay = po[0] > 0
+    r0 = hay ? o[0] : 0
+    c0 = hay ? o[1] : 0
+    l1 = hay ? min(o[2], gp[1]) : gp[1]
+    r1 = hay ? min(o[3], 33) : 33
+    c1 = hay ? min(o[4] == 0 ? 256 : o[4], nc) : nc
+    orden = hay ? o[5] : gp[0]
+    r1 = max(r1, r0)
+    c1 = max(c1, c0)
+    // Con los dos primeros órdenes mandan la capa y la resolución; con los demás, la posición.
+    porpos = orden >= 2
+    paso_x = 1 << 62
+    paso_y = 1 << 62
+    for c in c0..c1 {
+      for r in r0..r1 {
+        if r <= u64(par[c * 160]) {
+          s = u64(par[c * 160]) - r
+          paso_x = min(paso_x, co[c * 8 + 2] << re[(c * 33 + r) * 16 + 4] + s)
+          paso_y = min(paso_y, co[c * 8 + 3] << re[(c * 33 + r) * 16 + 5] + s)
+        }
+      }
+    }
+    for a in 0..(orden == 0 ? l1 : orden == 1 || orden == 2 ? r1 - r0 : orden == 3 ? 1 : c1 - c0) {
+      y = te[1]
+      vuelta = 0
+      sigue = ok && p < n
+      while sigue {
+        x = te[0]
+        while sigue && x < te[2] {
+          ra = orden == 0 ? r0 + vuelta : orden == 1 || orden == 2 ? r0 + a : r0
+          rb = orden < 3 ? ra + 1 : r1
+          for c in (orden == 4 ? c0 + a : c0)..(orden == 4 ? c0 + a + 1 : c1) {
+            nl = u64(par[c * 160])
+            r = ra
+            while r < rb && r <= nl && ok {
+              z = re[(c * 33 + r) * 16..+16]
+              np = z[6] * z[7]
+              k0 = 0
+              k1 = np
+              if porpos {
+                s = nl - r
+                dy = co[c * 8 + 3]
+                dx = co[c * 8 + 2]
+                ey = y % (dy << z[5] + s) == 0 || y == te[1] && (z[1] << s) % (1 << z[5] + s) != 0
+                ex = x % (dx << z[4] + s) == 0 || x == te[0] && (z[0] << s) % (1 << z[4] + s) != 0
+                k0 = np
+                if ey && ex && np > 0 { k0 = ((im_cdi(y, dy << s) >> z[5]) - (z[1] >> z[5])) * z[6] + (im_cdi(x, dx << s) >> z[4]) - (z[0] >> z[4]) }
+                k1 = min(k0 + 1, np)
+              }
+              k = k0
+              while k < k1 && ok {
+                q = pr[(z[8] + k) * 16..+16]
+                la = orden == 0 ? a : orden == 1 ? vuelta : 0
+                lb = porpos ? l1 : la + 1
+                while la < lb && ok {
+                  // Un paquete ya leído no se repite aunque otro orden pase por él.
+                  if u64(q[0]) == la && p < n {
+                    q[0] += 1
+                    ok, p, nt = im_j2_paquete(d, n, p, gp[3], la, q, r == 0 ? 0 : 3 * r - 2, par[c * 160..+160], cb, no, tr, nt)
+                  }
+                  la += 1
+                }
+                k += 1
+              }
+              r += 1
+            }
+          }
+          x = porpos ? (x / paso_x + 1) * paso_x : te[2]
+          sigue = ok && p < n
+        }
+        vuelta += 1
+        y = (y / paso_y + 1) * paso_y
+        sigue = sigue && (porpos ? y < te[3] : vuelta < (orden == 0 ? r1 - r0 : l1))
+      }
+    }
+  }
+  return ok
+}
+
+// ----- Los bloques -----
+//
+// Cada u32 de `fl` lleva cuatro píxeles de una columna: en los bits 0..18 qué vecinos son distintos de cero, y luego sus signos, si ya se han
+// afinado y si los ha tocado la pasada en curso, como en OpenJPEG.
+
+group Q = qa, qc, qn, qp
+group QP = qa: u32, qc: u32, qn: u32, qp
+group QQ = u32, u32, u32, u64
+
+fn im_mq_tablas(mt: mut [u32; 94], zc: mut [u8; 2048], sc: mut [u8; 256]) {
+  t = bytes [86, 1, 1, 1, 1, 52, 1, 2, 6, 0, 24, 1, 3, 9, 0, 10, 193, 4, 12, 0, 5, 33, 5, 29, 0, 2, 33, 38, 33, 0, 86, 1, 7, 6, 1, 84, 1, 8, 14, 0, 72, 1, 9, 14, 0, 56, 1, 10, 14, 0, 48, 1, 11, 17, 0, 36, 1, 12, 18, 0, 28, 1, 13, 20, 0, 22, 1, 29, 21, 0, 86, 1, 15, 14, 1, 84, 1, 16, 14, 0, 81, 1, 17, 15, 0, 72, 1, 18, 16, 0, 56, 1, 19, 17, 0, 52, 1, 20, 18, 0, 48, 1, 21, 19, 0, 40, 1, 22, 19, 0, 36, 1, 23, 20, 0, 34, 1, 24, 21, 0, 28, 1, 25, 22, 0, 24, 1, 26, 23, 0, 22, 1, 27, 24, 0, 20, 1, 28, 25, 0, 18, 1, 29, 26, 0, 17, 1, 30, 27, 0, 10, 193, 31, 28, 0, 9, 193, 32, 29, 0, 8, 161, 33, 30, 0, 5, 33, 34, 31, 0, 4, 65, 35, 32, 0, 2, 161, 36, 33, 0, 2, 33, 37, 34, 0, 1, 65, 38, 35, 0, 1, 17, 39, 36, 0, 0, 133, 40, 37, 0, 0, 73, 41, 38, 0, 0, 37, 42, 39, 0, 0, 21, 43, 40, 0, 0, 9, 44, 41, 0, 0, 5, 45, 42, 0, 0, 1, 45, 43, 0, 86, 1, 46, 46, 0]
+  for i in 0..94 {
+    o = t[(i >> 1) * 5..+5]
+    m = u32(i & 1)
+    mt[i] = u32(o[0]) << 8 | u32(o[1]) | (u32(o[2]) * 2 + m) << 16 | (u32(o[3]) * 2 + (m ^ u32(o[4]))) << 24
+  }
+  for i in 0..2048 {
+    // Vecinos: 0 1 2 arriba, 3 y 5 a los lados, 6 7 8 abajo.
+    o = i >> 9
+    h = (i >> 3 & 1) + (i >> 5 & 1)
+    v = (i >> 1 & 1) + (i >> 7 & 1)
+    e = (i & 1) + (i >> 2 & 1) + (i >> 6 & 1) + (i >> 8 & 1)
+    a = o == 1 ? v : h
+    b = o == 1 ? h : v
+    n = a == 2 ? 8 : a == 1 ? (b > 0 ? 7 : e > 0 ? 6 : 5) : b == 2 ? 4 : b == 1 ? 3 : min(e, 2)
+    s = h + v
+    if o == 3 { n = e > 2 ? 8 : e == 2 ? (s > 0 ? 7 : 6) : e == 1 ? 3 + min(s, 2) : min(s, 2) }
+    zc[i] = u8(n)
+  }
+  for i in 0..256 {
+    // Bits: 1 arriba, 3 izquierda, 5 derecha y 7 abajo si son distintos de cero; sus signos en el 4, el 0, el 2 y el 6.
+    b = i32(i)
+    h = im_mq_pesa(b >> 3, b) + im_mq_pesa(b >> 5, b >> 2)
+    v = im_mq_pesa(b >> 1, b >> 4) + im_mq_pesa(b >> 7, b >> 6)
+    h = min(max(h, -1), 1)
+    v = min(max(v, -1), 1)
+    neg = h < 0 || h == 0 && v < 0
+    v = h < 0 ? -v : v
+    n = h == 0 ? abs(v) : 3 + v
+    sc[i] = u8(9 + n) | (neg ? u8(128) : u8(0))
+  }
+}
+
+fn im_mq_pesa(hay: i32, signo: i32) -> i32 inline { return (hay & 1) * (1 - 2 * (signo & 1)) }
+
+fn im_mq_contextos(cx: mut [u8; 19]) {
+  for i in 0..19 { cx[i] = 0 }
+  cx[0] = 8
+  cx[17] = 6
+  cx[18] = 92
+}
+
+fn im_mq_byte(se: [u8], @QP) -> @QQ inline {
+  b = u32(se[qp + 1])
+  lleno = se[qp] == 255
+  fin = lleno && b > 0x8f
+  return qa, qc + (fin ? 0xff00 : lleno ? b << 9 : b << 8), lleno && !fin ? 7 : 8, fin ? qp : qp + 1
+}
+
+fn im_mq_abre(se: [u8]) -> @QQ {
+  qa: u32 = 0x8000
+  qc: u32 = u32(se[0]) << 16
+  qn: u32 = 0
+  qp = 0
+  @Q = im_mq_byte(se, @Q)
+  return qa, qc << 7, qn - 7, qp
+}
+
+fn im_mq(se: [u8], mt: [u32; 94], cx: mut [u8; 19], k, @QP) -> u32, @QQ inline {
+  s = u32(cx[k])
+  e = mt[u64(s)]
+  q = e & 0xffff
+  a = qa - q
+  d = s & 1
+  menor = qc >> 16 < q
+  c = menor ? qc : qc - (q << 16)
+  n = qn
+  p = qp
+  if menor || a < 0x8000 {
+    otro = menor ? a >= q : a < q
+    a = menor ? q : a
+    d = otro ? d ^ 1 : d
+    cx[k] = u8(otro ? e >> 24 : e >> 16)
+    m = u32(clz(a)) - 16
+    a = a << m
+    while m > 0 {
+      if n == 0 { a, c, n, p = im_mq_byte(se, a, c, n, p) }
+      j = min(m, n)
+      c = c << j
+      n -= j
+      m -= j
+    }
+  }
+  return d, a, c, n, p
+}
+
+// Un bit sin codificar: `qc` es el byte en curso y `qn` los que le quedan.
+fn im_crudo(se: [u8], @QP) -> u32, @QQ inline {
+  c = qc
+  n = qn
+  p = qp
+  if n == 0 {
+    lleno = c == 255
+    fin = lleno && se[p] > 0x8f
+    c = fin ? 255 : u32(se[p])
+    n = lleno && !fin ? 7 : 8
+    p = fin || p + 2 > len(se) ? p : p + 1
+  }
+  return c >> n - 1 & 1, qa, c, n - 1, p
+}
+
+// Lo que hace falta para saber el signo de la fila c de la columna g.
+fn im_t1_signo(fl: [u32], g, c: u32) -> u64 inline {
+  f = fl[g]
+  s = c * 3
+  arriba = c == 0 ? f >> 18 & 1 : f >> 16 + s & 1
+  return u64(f >> s & 0xaa | fl[g - 1] >> 19 + s & 1 | (fl[g + 1] >> 19 + s & 1) << 2 | arriba << 4 | (f >> 22 + s & 1) << 6)
+}
+
+// Apunta en los vecinos que la fila c de la columna g ya no es cero.
+fn im_t1_marca(fl: mut [u32], g, fs, c: u32, neg: u32, solo: bool) inline {
+  s = c * 3
+  fl[g - 1] |= 0x20 << s
+  fl[g + 1] |= 0x08 << s
+  fl[g] |= (neg << 19 | 0x10) << s
+  if c == 0 && !solo {
+    fl[g - fs] |= neg << 31 | 0x10000
+    fl[g - fs - 1] |= 0x20000
+    fl[g - fs + 1] |= 0x8000
+  }
+  if c == 3 {
+    fl[g + fs] |= neg << 18 | 2
+    fl[g + fs - 1] |= 4
+    fl[g + fs + 1] |= 1
+  }
+}
+
+// Las tres pasadas. `val` es lo que vale un píxel al dejar de ser cero en este plano.
+fn im_t1_nuevos(se: [u8], mt: [u32; 94], zc: [u8], sc: [u8; 256], cx: mut [u8; 19], fl: mut [u32], da: mut [i32], w, h, val: i32, solo: bool, crudo: bool, @QP) -> @QQ {
+  fs = w + 2
+  for k in 0..h + 3 >> 2 {
+    filas = u32(min(4, h - k * 4))
+    for i in 0..w {
+      g = (k + 1) * fs + i + 1
+      f = fl[g]
+      if f != 0 {
+        for j in 0..u64(filas) {
+          c = u32(j)
+          s = c * 3
+          v = f >> s & 0x1ef
+          if f >> s & 0x200010 == 0 && v != 0 {
+            b: u32 = 0
+            if crudo { b, @Q = im_crudo(se, @Q) } else { b, @Q = im_mq(se, mt, cx, u64(zc[u64(v)]), @Q) }
+            if b == 1 {
+              neg: u32 = 0
+              if crudo { neg, @Q = im_crudo(se, @Q) } else {
+                z = u32(sc[im_t1_signo(fl, g, c)])
+                b, @Q = im_mq(se, mt, cx, u64(z & 31), @Q)
+                neg = b ^ z >> 7
+              }
+              da[(k * 4 + u64(c)) * w + i] = neg == 1 ? -val : val
+              im_t1_marca(fl, g, fs, c, neg, solo)
+              f = fl[g]
+            }
+            f |= 0x200000 << s
+            fl[g] = f
+          }
+        }
+      }
+    }
+  }
+  return @Q
+}
+
+fn im_t1_afina(se: [u8], mt: [u32; 94], cx: mut [u8; 19], fl: mut [u32], da: mut [i32], w, h, medio: i32, crudo: bool, @QP) -> @QQ {
+  fs = w + 2
+  for k in 0..h + 3 >> 2 {
+    filas = u32(min(4, h - k * 4))
+    for i in 0..w {
+      g = (k + 1) * fs + i + 1
+      f = fl[g]
+      if f & 0x2490 != 0 {
+        for j in 0..u64(filas) {
+          c = u32(j)
+          s = c * 3
+          if f >> s & 0x200010 == 0x10 {
+            b: u32 = 0
+            if crudo { b, @Q = im_crudo(se, @Q) } else { b, @Q = im_mq(se, mt, cx, f >> s & 0x100000 != 0 ? 16 : f >> s & 0x1ef != 0 ? 15 : 14, @Q) }
+            o = (k * 4 + u64(c)) * w + i
+            v = da[o]
+            da[o] = v + ((v >= 0 ? b : b ^ 1) == 1 ? medio : -medio)
+            f |= 0x100000 << s
+          }
+        }
+        fl[g] = f
+      }
+    }
+  }
+  return @Q
+}
+
+fn im_t1_limpia(se: [u8], mt: [u32; 94], zc: [u8], sc: [u8; 256], cx: mut [u8; 19], fl: mut [u32], da: mut [i32], w, h, val: i32, solo: bool, @QP) -> @QQ {
+  fs = w + 2
+  for k in 0..h + 3 >> 2 {
+    filas = u32(min(4, h - k * 4))
+    for i in 0..w {
+      g = (k + 1) * fs + i + 1
+      c: u32 = 0
+      directo = false
+      if fl[g] == 0 && filas == 4 {
+        // Cuatro ceros rodeados de ceros van juntos.
+        b, @Q = im_mq(se, mt, cx, 17, @Q)
+        if b == 0 { c = 4 } else {
+          b, @Q = im_mq(se, mt, cx, 18, @Q)
+          c, @Q = im_mq(se, mt, cx, 18, @Q)
+          c |= b << 1
+          directo = true
+        }
+      }
+      while c < filas {
+        f = fl[g]
+        s = c * 3
+        if f >> s & 0x200010 == 0 {
+          b: u32 = 1
+          if !directo { b, @Q = im_mq(se, mt, cx, u64(zc[u64(f >> s & 0x1ef)]), @Q) }
+          if b == 1 {
+            z = u32(sc[im_t1_signo(fl, g, c)])
+            b, @Q = im_mq(se, mt, cx, u64(z & 31), @Q)
+            neg = b ^ z >> 7
+            da[(k * 4 + u64(c)) * w + i] = neg == 1 ? -val : val
+            im_t1_marca(fl, g, fs, c, neg, solo)
+          }
+        }
+        directo = false
+        c += 1
+      }
+      fl[g] &= 0xb6dfffff
+    }
+  }
+  return @Q
+}
+
+// Descodifica un bloque en `da`, al doble de su valor. `se` es para juntar los trozos de cada tramo.
+fn im_t1(d: [u8], z: [u32], tr: [u32], estilo, orient, roi: u32, mt: [u32; 94], zc: [u8; 2048], sc: [u8; 256], cx: mut [u8; 19], fl: mut [u32], da: mut [i32], se: mut [u8]) {
+  w = u64(z[2])
+  h = u64(z[3])
+  for i in 0..(w + 2) * ((h + 3 >> 2) + 2) { fl[i] = 0 }
+  for i in 0..w * h { da[i] = 0 }
+  im_mq_contextos(cx)
+  zo = zc[orient * 512..+512]
+  solo = estilo & 8 == 8
+  bp = z[4] + roi
+  tipo = 2
+  n = 0
+  t = u64(z[7])
+  while t > 0 {
+    m = 0
+    pas: u32 = 0
+    sigue = true
+    while sigue {
+      o = tr[(t - 1) * 4..+4]
+      im_copia(d[u64(o[0])..+u64(o[1])], se[m..+u64(o[1])])
+      m += u64(o[1])
+      pas += o[2] & 0xffff
+      t = u64(o[3])
+      sigue = false
+      if t > 0 { sigue = tr[(t - 1) * 4 + 2] < 65536 }
+    }
+    se[m] = 255
+    se[m + 1] = 255
+    crudo = estilo & 1 == 1 && n >= 10 && tipo < 2
+    qa: u32 = 0
+    qc: u32 = 0
+    qn: u32 = 0
+    qp = 0
+    if !crudo { @Q = im_mq_abre(se) }
+    n += u64(pas)
+    while pas > 0 && bp > 0 {
+      uno: i32 = i32(1) << i32(bp)
+      if tipo == 0 { @Q = im_t1_nuevos(se, mt, zo, sc, cx, fl, da, w, h, uno | uno >> 1, solo, crudo, @Q) } else if tipo == 1 { @Q = im_t1_afina(se, mt, cx, fl, da, w, h, uno >> 1, crudo, @Q) } else {
+        @Q = im_t1_limpia(se, mt, zo, sc, cx, fl, da, w, h, uno | uno >> 1, solo, @Q)
+        if estilo & 32 == 32 {
+          for i in 0..4 { _b, @Q = im_mq(se, mt, cx, 18, @Q) }
+        }
+      }
+      if estilo & 2 == 2 { im_mq_contextos(cx) }
+      tipo = tipo == 2 ? 0 : tipo + 1
+      if tipo == 0 { bp -= 1 }
+      pas -= 1
+    }
+  }
+  if roi > 0 {
+    for i in 0..w * h {
+      v = da[i]
+      a = abs(v)
+      a = a >= i32(1) << i32(roi) ? a >> i32(roi) : a
+      da[i] = v < 0 ? -a : a
+    }
+  }
+}
+
+// ----- Las transformadas -----
+//
+// Las bajas y las altas van en dos memorias con un hueco a cada lado, que repite como en un espejo: s[i] está entre d[i - 1 + o] y d[i + o], y
+// d[i], entre s[i - o] y s[i + 1 - o], donde `o` es 1 si lo primero es una alta. Por filas se hace de una en una y por columnas, de 32 en 32.
+
+fn im_j2_fila53(y: mut [i32], n, sn, o, s: mut [i32], d: mut [i32]) {
+  dn = n - sn
+  a = y[0..+n]
+  for i in 0..sn { s[1 + i] = a[i] }
+  for i in 0..dn { d[1 + i] = a[sn + i] }
+  if n == 1 { a[0] = o == 1 ? a[0] / 2 : a[0] } else {
+    d[0] = d[1]
+    d[dn + 1] = d[dn]
+    u = s[1..+sn]
+    v = d[o..+sn + 1]
+    for i in 0..sn { u[i] -= v[i] + v[i + 1] + 2 >> 2 }
+    s[0] = s[1]
+    s[sn + 1] = s[sn]
+    u = d[1..+dn]
+    v = s[1 - o..+dn + 1]
+    for i in 0..dn { u[i] += v[i] + v[i + 1] >> 1 }
+    im_j2_mezcla53(s[1..+sn], d[1..+dn], o, a)
+  }
+}
+
+// Alterna las bajas y las altas.
+fn im_j2_mezcla53(s: [i32], d: [i32], o, y: mut [i32]) {
+  m = min(len(s), len(d))
+  p = y[0..+m * 2]
+  if o == 0 {
+    for i in 0..m {
+      p[i * 2] = s[i]
+      p[i * 2 + 1] = d[i]
+    }
+    if len(s) > m { y[m * 2] = s[m] }
+  } else {
+    for i in 0..m {
+      p[i * 2] = d[i]
+      p[i * 2 + 1] = s[i]
+    }
+    if len(d) > m { y[m * 2] = d[m] }
+  }
+}
+
+// Hasta 32 columnas de alto n. `s` y `d` son filas de 32.
+fn im_j2_columnas53(y: mut [i32], paso, w, n, sn, o, s: mut [i32], d: mut [i32]) {
+  dn = n - sn
+  if n == 1 {
+    if o == 1 {
+      for j in 0..w { y[j] = y[j] / 2 }
+    }
+  } else {
+    im_j2_baja53(y, 0, paso, w, sn, s)
+    im_j2_baja53(y, sn * paso, paso, w, dn, d)
+    for i in 0..sn {
+      a = s[(i + 1) * 32..+32]
+      b = d[(i + o) * 32..+64]
+      for j in 0..32 { a[j] -= b[j] + b[j + 32] + 2 >> 2 }
+    }
+    im_j2_borde53(s, sn)
+    for i in 0..dn {
+      a = d[(i + 1) * 32..+32]
+      b = s[(i + 1 - o) * 32..+64]
+      for j in 0..32 { a[j] += b[j] + b[j + 32] >> 1 }
+    }
+    im_j2_sube53(y, o * paso, paso * 2, w, sn, s)
+    im_j2_sube53(y, (1 - o) * paso, paso * 2, w, dn, d)
+  }
+}
+
+fn im_j2_baja53(y: [i32], p, paso, w, n, s: mut [i32]) {
+  for i in 0..n {
+    a = y[p + i * paso..+w]
+    b = s[(i + 1) * 32..+w]
+    for j in 0..w { b[j] = a[j] }
+  }
+  im_j2_borde53(s, n)
+}
+
+fn im_j2_sube53(y: mut [i32], p, paso, w, n, s: [i32]) {
+  for i in 0..n {
+    a = y[p + i * paso..+w]
+    b = s[(i + 1) * 32..+w]
+    for j in 0..w { a[j] = b[j] }
+  }
+}
+
+fn im_j2_borde53(s: mut [i32], n) {
+  for j in 0..32 {
+    s[j] = s[32 + j]
+    s[(n + 1) * 32 + j] = s[n * 32 + j]
+  }
+}
+
+// Lo mismo con decimales, para la 9/7.
+fn im_j2_paso97(a: mut [f32], b: [f32], n, o, k: f32) {
+  u = a[1..+n]
+  v = b[o..+n + 1]
+  for i in 0..n { u[i] -= (v[i] + v[i + 1]) * k }
+  a[0] = a[1]
+  a[n + 1] = a[n]
+}
+
+fn im_j2_fila97(y: mut [f32], n, sn, o, s: mut [f32], d: mut [f32]) {
+  dn = n - sn
+  if n > 1 {
+    a = y[0..+n]
+    for i in 0..sn { s[1 + i] = a[i] * 1.230174105 }
+    for i in 0..dn { d[1 + i] = a[sn + i] * 1.625732422 }
+    d[0] = d[1]
+    d[dn + 1] = d[dn]
+    im_j2_paso97(s, d, sn, o, 0.443506852)
+    im_j2_paso97(d, s, dn, 1 - o, 0.882911075)
+    im_j2_paso97(s, d, sn, o, -0.052980118)
+    im_j2_paso97(d, s, dn, 1 - o, -1.586134342)
+    m = min(sn, dn)
+    p = a[0..+m * 2]
+    q = s[1..+sn]
+    r = d[1..+dn]
+    if o == 0 {
+      for i in 0..m {
+        p[i * 2] = q[i]
+        p[i * 2 + 1] = r[i]
+      }
+      if sn > m { a[m * 2] = q[m] }
+    } else {
+      for i in 0..m {
+        p[i * 2] = r[i]
+        p[i * 2 + 1] = q[i]
+      }
+      if dn > m { a[m * 2] = r[m] }
+    }
+  }
+}
+
+fn im_j2_borde97(s: mut [f32], n) {
+  for j in 0..32 {
+    s[j] = s[32 + j]
+    s[(n + 1) * 32 + j] = s[n * 32 + j]
+  }
+}
+
+fn im_j2_baja97(y: [f32], p, paso, w, n, k: f32, s: mut [f32]) {
+  for i in 0..n {
+    a = y[p + i * paso..+w]
+    b = s[(i + 1) * 32..+w]
+    for j in 0..w { b[j] = a[j] * k }
+  }
+  im_j2_borde97(s, n)
+}
+
+fn im_j2_sube97(y: mut [f32], p, paso, w, n, s: [f32]) {
+  for i in 0..n {
+    a = y[p + i * paso..+w]
+    b = s[(i + 1) * 32..+w]
+    for j in 0..w { a[j] = b[j] }
+  }
+}
+
+fn im_j2_pasos97(a: mut [f32], b: [f32], n, o, k: f32) {
+  for i in 0..n {
+    u = a[(i + 1) * 32..+32]
+    v = b[(i + o) * 32..+64]
+    for j in 0..32 { u[j] -= (v[j] + v[j + 32]) * k }
+  }
+  im_j2_borde97(a, n)
+}
+
+fn im_j2_columnas97(y: mut [f32], paso, w, n, sn, o, s: mut [f32], d: mut [f32]) {
+  dn = n - sn
+  if n > 1 {
+    im_j2_baja97(y, 0, paso, w, sn, 1.230174105, s)
+    im_j2_baja97(y, sn * paso, paso, w, dn, 1.625732422, d)
+    im_j2_pasos97(s, d, sn, o, 0.443506852)
+    im_j2_pasos97(d, s, dn, 1 - o, 0.882911075)
+    im_j2_pasos97(s, d, sn, o, -0.052980118)
+    im_j2_pasos97(d, s, dn, 1 - o, -1.586134342)
+    im_j2_sube97(y, o * paso, paso * 2, w, sn, s)
+    im_j2_sube97(y, (1 - o) * paso, paso * 2, w, dn, d)
+  }
+}
+
+// Al entero más cercano; los empates, al par.
+fn im_redondo(x: f32) -> i32 inline { return i32((x + 12582912.0) - 12582912.0) }
+
+// ----- Una tesela -----
+//
+// `tp`, 4 números por parte: dónde empieza, dónde acaba y la siguiente de su tesela. El resultado va a los planos de `pl`.
+fn im_j2_tesela(x: [u8], tp: [u64], t0, te: [u64; 4], nc, par0: [u32], gp0: [u64; 8], po0: [u64; 264], co: [u64; 32], of: [u64; 4], pl: mut [i32]) -> bool {
+  par = new [u32; 640]
+  gp = new [u64; 8]
+  po = new [u64; 264]
+  for i in 0..nc * 160 { par[i] = i % 160 == 146 || i % 160 == 147 ? u32(0) : par0[i] }
+  for i in 0..4 { gp[i] = gp0[i] }
+  for i in 0..264 { po[i] = po0[i] }
+  total = 0
+  t = t0
+  while t > 0 {
+    total += tp[t * 4 + 1] - tp[t * 4]
+    t = tp[t * 4 + 2]
+  }
+  d = new [u8; total + 16]
+  n = 0
+  ok = true
+  t = t0
+  while t > 0 && ok {
+    ok, p = im_j2_cabecera(x, tp[t * 4] + 12, nc, par, gp, po)
+    p += 2
+    ok = ok && p <= tp[t * 4 + 1]
+    if ok {
+      im_copia(x[p..+tp[t * 4 + 1] - p], d[n..+tp[t * 4 + 1] - p])
+      n += tp[t * 4 + 1] - p
+    }
+    t = tp[t * 4 + 2]
+  }
+  // Los rectángulos de cada componente y de sus resoluciones.
+  tc = new [u64; 16]
+  re = new [u64; nc * 528]
+  np = 0
+  nf = 0
+  for c in 0..nc {
+    for i in 0..4 { tc[c * 4 + i] = im_cdi(te[i], co[c * 8 + 2 + (i & 1)]) }
+    nl = u64(par[c * 160])
+    for r in 0..nl + 1 {
+      z = re[(c * 33 + r) * 16..+16]
+      for i in 0..4 { z[i] = im_csh(tc[c * 4 + i], nl - r) }
+      z[4] = u64(par[c * 160 + 8 + r] & 15)
+      z[5] = u64(par[c * 160 + 8 + r] >> 4)
+      hay = z[2] > z[0] && z[3] > z[1]
+      z[6] = hay ? im_csh(z[2], z[4]) - (z[0] >> z[4]) : 0
+      z[7] = hay ? im_csh(z[3], z[5]) - (z[1] >> z[5]) : 0
+      z[8] = np
+      np += z[6] * z[7]
+    }
+    if par[c * 160 + 4] == 0 { nf += (tc[c * 4 + 2] - tc[c * 4]) * (tc[c * 4 + 3] - tc[c * 4 + 1]) }
+  }
+  // Cada paquete ocupa al menos un byte.
+  ok = ok && np <= n
+  np = ok ? np : 0
+  nada = new [u32; 16]
+  nada2 = new [u32; 16]
+  nb = 0
+  nn = 0
+  if ok { nb, nn = im_j2_monta(false, nc, par, tc, re, nada, nada2) }
+  pr = new [u32; np * 16]
+  cb = new [u32; nb * 12]
+  no = new [u32; nn * 4]
+  tramos = false
+  for c in 0..nc { tramos = tramos || par[c * 160 + 3] & 5 != 0 }
+  // Cada trozo gasta al menos tres bits.
+  nt = min(n * 8 / 3, nb * (gp[1] + (tramos ? 400 : 0))) + 1
+  tr = new [u32; nt * 4]
+  if ok {
+    _a, _b = im_j2_monta(true, nc, par, tc, re, pr, cb)
+    ok = im_j2_paquetes(d, n, nc, par, gp, po, co, te, re, pr, cb, no, tr)
+  }
+  pf = new [f32; ok ? nf : 0]
+  if ok {
+    mt = new [u32; 94]
+    zc = new [u8; 2048]
+    sc = new [u8; 256]
+    im_mq_tablas(mt, zc, sc)
+    cx = new [u8; 19]
+    fl = new [u32; 6156]
+    da = new [i32; 4096]
+    se = new [u8; n + 16]
+    ff = 0
+    lado = 0
+    for c in 0..nc { lado = max(lado, max(tc[c * 4 + 2] - tc[c * 4], tc[c * 4 + 3] - tc[c * 4 + 1])) }
+    s1 = new [i32; (lado / 2 + 4) * 32]
+    d1 = new [i32; (lado / 2 + 4) * 32]
+    s2 = new [f32; nf > 0 ? (lado / 2 + 4) * 32 : 0]
+    d2 = new [f32; nf > 0 ? (lado / 2 + 4) * 32 : 0]
+    k = 0
+    for c in 0..nc {
+      q = par[c * 160..+160]
+      entera = q[4] == 1
+      tw = tc[c * 4 + 2] - tc[c * 4]
+      th = tc[c * 4 + 3] - tc[c * 4 + 1]
+      paso = entera ? co[c * 8 + 6] : tw
+      base = entera ? of[c] + (tc[c * 4 + 1] - co[c * 8 + 5]) * paso + tc[c * 4] - co[c * 8 + 4] : ff
+      while k < nb && u64(cb[k * 12 + 10] >> 7) == c {
+        z = cb[k * 12..+12]
+        banda = u64(z[10] & 127)
+        w = u64(z[2])
+        o0 = base + u64(z[1]) * paso + u64(z[0])
+        if z[7] > 0 {
+          im_t1(d, z, tr, u64(q[3]), banda == 0 ? 0 : (banda - 1) % 3 + 1, q[7], mt, zc, sc, cx, fl, da, se)
+          if entera {
+            for i in 0..u64(z[3]) {
+              a = pl[o0 + i * paso..+w]
+              b = da[i * w..+w]
+              for j in 0..w { a[j] = b[j] / 2 }
+            }
+          } else {
+            e = i32(co[c * 8]) - i32(q[48 + banda] >> 11)
+            f: f32 = (1.0 + f32(q[48 + banda] & 2047) / 2048.0) * 0.5
+            while e > 0 {
+              f = f * 2.0
+              e -= 1
+            }
+            while e < 0 {
+              f = f * 0.5
+              e += 1
+            }
+            for i in 0..u64(z[3]) {
+              a = pf[o0 + i * paso..+w]
+              b = da[i * w..+w]
+              for j in 0..w { a[j] = f32(b[j]) * f }
+            }
+          }
+        } else if entera {
+          for i in 0..u64(z[3]) {
+            a = pl[o0 + i * paso..+w]
+            for j in 0..w { a[j] = 0 }
+          }
+        }
+        k += 1
+      }
+      for r in 1..u64(q[0]) + 1 {
+        z = re[(c * 33 + r) * 16..+16]
+        v = re[(c * 33 + r - 1) * 16..+16]
+        w = z[2] - z[0]
+        h = z[3] - z[1]
+        sw = v[2] - v[0]
+        sh = v[3] - v[1]
+        if w > 0 && h > 0 {
+          for i in 0..h {
+            if entera { im_j2_fila53(pl[base + i * paso..+w], w, sw, z[0] & 1, s1, d1) } else { im_j2_fila97(pf[base + i * paso..+w], w, sw, z[0] & 1, s2, d2) }
+          }
+          for i in 0..w + 31 >> 5 {
+            m = min(32, w - i * 32)
+            g = (h - 1) * paso + m
+            if entera { im_j2_columnas53(pl[base + i * 32..+g], paso, m, h, sh, z[1] & 1, s1, d1) } else { im_j2_columnas97(pf[base + i * 32..+g], paso, m, h, sh, z[1] & 1, s2, d2) }
+          }
+        }
+      }
+      if !entera { ff += tw * th }
+    }
+    // El color, y de decimales a enteros.
+    junta = gp[2] == 1
+    if junta {
+      ok = nc >= 3
+      for i in 0..8 { ok = ok && tc[i] == tc[i + 4] }
+      ok = ok && par[4] == par[164] && par[4] == par[324]
+    }
+    if ok {
+      ff = 0
+      for c in 0..nc {
+        w = tc[c * 4 + 2] - tc[c * 4]
+        h = tc[c * 4 + 3] - tc[c * 4 + 1]
+        entera = par[c * 160 + 4] == 1
+        for i in 0..h {
+          p = (tc[c * 4 + 1] - co[c * 8 + 5] + i) * co[c * 8 + 6] + tc[c * 4] - co[c * 8 + 4]
+          if !entera && !(junta && c < 3) {
+            a = pl[of[c] + p..+w]
+            b = pf[ff + i * w..+w]
+            for j in 0..w { a[j] = im_redondo(b[j]) }
+          } else if junta && c == 2 {
+            r0 = pl[of[0] + p..+w]
+            g0 = pl[of[1] + p..+w]
+            b0 = pl[of[2] + p..+w]
+            if entera {
+              for j in 0..w {
+                g = r0[j] - (g0[j] + b0[j] >> 2)
+                u = g0[j]
+                r0[j] = b0[j] + g
+                g0[j] = g
+                b0[j] = u + g
+              }
+            } else {
+              l = pf[i * w..+w]
+              u = pf[(h + i) * w..+w]
+              v = pf[(h * 2 + i) * w..+w]
+              for j in 0..w {
+                r0[j] = im_redondo(l[j] + v[j] * 1.402)
+                g0[j] = im_redondo(l[j] - u[j] * 0.34413 - v[j] * 0.71414)
+                b0[j] = im_redondo(l[j] + u[j] * 1.772)
+              }
+            }
+          }
+        }
+        if !entera { ff += w * h }
+      }
+    }
+  }
+  return ok
+}
+
+// Una fila de un componente a todo lo ancho, en 8 bits, o el valor tal cual para una paleta.
+fn im_j2_saca(pl: [i32], o, z: [u64], x0, y, w, crudo: bool, f: mut [u8]) {
+  prec = i32(z[0])
+  medio: i32 = z[1] == 1 && crudo ? i32(0) : i32(1) << prec - 1
+  tope = (i32(1) << prec) - 1
+  baja = prec > 8 && !crudo ? prec - 8 : i32(0)
+  sube = prec < 8 && !crudo ? 8 - prec : i32(0)
+  fy = max(y / z[3], z[5]) - z[5]
+  a = pl[o + min(fy, z[7] - 1) * z[6]..+z[6]]
+  b = f[0..+w]
+  if z[2] == 1 {
+    for j in 0..w { b[j] = u8(min(max(a[j] + medio, 0), tope) >> baja << sube) }
+  } else {
+    for j in 0..w {
+      fx = min(max((x0 + j) / z[2], z[4]) - z[4], z[6] - 1)
+      b[j] = u8(min(max(a[fx] + medio, 0), tope) >> baja << sube)
+    }
+  }
+}
+
+fn im_j2(x: [u8], h, w, y: mut [u8]) -> bool {
+  d = new [u64; 4]
+  s = im_j2_cajas(x, d)
+  x0 = im_be4(x, s + 16)
+  y0 = im_be4(x, s + 20)
+  x1 = x0 + w
+  y1 = y0 + h
+  tw = im_be4(x, s + 24)
+  th = im_be4(x, s + 28)
+  a0 = im_be4(x, s + 32)
+  b0 = im_be4(x, s + 36)
+  nc = im_be2(x, s + 40)
+  ok = nc > 0 && nc < 5 && tw > 0 && th > 0 && a0 <= x0 && b0 <= y0 && a0 + tw > x0 && b0 + th > y0 && d[0] != 12
+  nc = ok ? nc : 1
+  // Por componente: bits, si lleva signo, su paso, su rectángulo y dónde empieza su plano.
+  co = new [u64; 32]
+  of = new [u64; 4]
+  total = 0
+  for c in 0..nc {
+    z = co[c * 8..+8]
+    v = im_u8(x, s + 42 + c * 3)
+    z[0] = (v & 127) + 1
+    z[1] = v >> 7
+    z[2] = max(im_u8(x, s + 43 + c * 3), 1)
+    z[3] = max(im_u8(x, s + 44 + c * 3), 1)
+    z[4] = im_cdi(x0, z[2])
+    z[5] = im_cdi(y0, z[3])
+    z[6] = im_cdi(x1, z[2]) - z[4]
+    z[7] = im_cdi(y1, z[3]) - z[5]
+    ok = ok && z[0] <= 16 && z[6] > 0 && z[7] > 0
+    of[c] = total
+    total += z[6] * z[7]
+  }
+  par = new [u32; 640]
+  gp = new [u64; 8]
+  po = new [u64; 264]
+  p = 0
+  if ok { ok, p = im_j2_cabecera(x, s + 4 + im_be2(x, s + 4), nc, par, gp, po) }
+  ok = ok && gp[1] > 0 && par[1] > 0
+  gx = ok ? im_cdi(x1 - a0, tw) : 0
+  gy = ok ? im_cdi(y1 - b0, th) : 0
+  // Las partes de cada tesela, encadenadas. La cero no se usa.
+  n = 1
+  q = p
+  while ok && im_be2(x, q) == 0xff90 {
+    v = im_be4(x, q + 6)
+    q = v == 0 ? len(x) : q + max(v, 14)
+    n += 1
+  }
+  ok = ok && n > 1 && q <= len(x) && gx * gy < n
+  nt = ok ? gx * gy : 0
+  tp = new [u64; n * 4]
+  pri = new [u64; nt * 2]
+  if ok {
+    q = p
+    for i in 1..n {
+      t = im_be2(x, q + 4)
+      v = im_be4(x, q + 6)
+      fin = v == 0 ? len(x) : q + max(v, 14)
+      tp[i * 4] = q
+      tp[i * 4 + 1] = fin
+      if t < nt {
+        if pri[t * 2] == 0 { pri[t * 2] = i } else { tp[pri[t * 2 + 1] * 4 + 2] = i }
+        pri[t * 2 + 1] = i
+      } else { ok = false }
+      q = fin
+    }
+  }
+  pl = new [i32; ok ? total : 0]
+  te = new [u64; 4]
+  t = 0
+  while ok && t < nt {
+    te[0] = max(a0 + t % gx * tw, x0)
+    te[1] = max(b0 + t / gx * th, y0)
+    te[2] = min(a0 + (t % gx + 1) * tw, x1)
+    te[3] = min(b0 + (t / gx + 1) * th, y1)
+    ok = pri[t * 2] > 0
+    if ok { ok = im_j2_tesela(x, tp, pri[t * 2], te, nc, par, gp, po, co, of, pl) }
+    t += 1
+  }
+  if ok {
+    f0 = new [u8; w]
+    f1 = new [u8; w]
+    f2 = new [u8; w]
+    ne = im_be2(x, d[1])
+    nk = im_u8(x, d[1] + 2)
+    paleta = d[1] > 0 && d[2] > 0 && nk > 0
+    if paleta {
+      for i in 0..nk { ok = ok && im_u8(x, d[1] + 3 + i) & 127 == 7 }
+      ok = ok && co[0] <= 8
+    }
+    for i in 0..h {
+      o = y[i * w * 3..+w * 3]
+      if paleta {
+        im_j2_saca(pl, 0, co[0..+8], x0, y0 + i, w, true, f0)
+        for k in 0..3 {
+          e = d[2] + (d[3] >= 12 ? k : 0) * 4
+          v = d[1] + 3 + nk + min(im_u8(x, e + 3), nk - 1)
+          for j in 0..w { o[j * 3 + k] = u8(im_u8(x, v + min(u64(f0[j]), max(ne, 1) - 1) * nk)) }
+        }
+      } else {
+        im_j2_saca(pl, 0, co[0..+8], x0, y0 + i, w, false, f0)
+        if nc < 3 {
+          for j in 0..w {
+            o[j * 3] = f0[j]
+            o[j * 3 + 1] = f0[j]
+            o[j * 3 + 2] = f0[j]
+          }
+        } else {
+          im_j2_saca(pl, of[1], co[8..+8], x0, y0 + i, w, false, f1)
+          im_j2_saca(pl, of[2], co[16..+8], x0, y0 + i, w, false, f2)
+          if d[0] == 18 || co[2] == 1 && co[10] > 1 && co[18] > 1 { im_jpg_ycc(f0, f1, f2, o, w) } else {
+            for j in 0..w {
+              o[j * 3] = f0[j]
+              o[j * 3 + 1] = f1[j]
+              o[j * 3 + 2] = f2[j]
+            }
+          }
+        }
+      }
+    }
+  }
+  return ok
+}

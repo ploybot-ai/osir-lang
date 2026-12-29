@@ -21,7 +21,7 @@ pub struct GpuLimit {
 pub(crate) struct Limites(pub Vec<GpuLimit>);
 
 /// Mensaje de lo que solo falla porque usa algo ya apuntado.
-pub(super) const CONSECUENCIA: &str = "";
+pub(crate) const CONSECUENCIA: &str = "";
 
 /// El valor de una operación que no se pudo escribir.
 pub(super) const SIN_VALOR: &str = "\0";
@@ -52,7 +52,7 @@ impl Limites {
 }
 
 /// Al generar código, un rechazo lo para todo. Con `limites`, se apunta y se sigue.
-pub(super) fn pasa(limites: Option<&RefCell<Limites>>, de: &str, r: MResult<()>) -> MResult<()> {
+pub(crate) fn pasa(limites: Option<&RefCell<Limites>>, de: &str, r: MResult<()>) -> MResult<()> {
     let Some(l) = limites else { return r };
     if let Err(e) = r {
         l.borrow_mut().apunta(de, e);

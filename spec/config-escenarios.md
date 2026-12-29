@@ -58,7 +58,7 @@ Cada escenario:
 | `description` | cadena | Texto libre para el plan. |
 | `values` | objeto | Valor de cada magnitud del código y de cada valor que usan las derivadas. |
 | `machine.threads` | entero de 1 a 64 | Hilos de CPU. Sin él, 1, como `--threads`. |
-| `machine.target` | `cpu`, `metal`, `ptx`, `spirv` o `auto` | Destino, como `--target`. Sin él, `cpu`. |
+| `machine.target` | `cpu`, `wasm32`, `metal`, `ptx`, `wgsl`, `spirv`, `hip` o `auto` | Destino, como `--target`. Sin él, `cpu`. |
 | `machine.memory_gb` | número mayor que 0 | Se acepta, pero ninguna decisión lo lee todavía y el plan lo dice. |
 | `goal` | `latency` o `throughput` | Igual: se acepta y el plan dice que no lo usa nada todavía. |
 

@@ -1,7 +1,7 @@
 {
   "osir_package": 1,
   "name": "osir",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "OSIR compiler, interpreter and program MCP server",
   "programs": [{"name": "osirc", "cargo_package": "osirc"}]
 }

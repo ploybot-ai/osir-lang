@@ -181,6 +181,9 @@ pub struct EmitOptions {
     /// Si se indica, genera un bloque `lora_linear` de rango `r` y su pasada inversa
     /// verificada `lora_linear_grad` usando `osir_core::autodiff`.
     pub lora_rank: Option<u64>,
+    /// En un ONNX con las formas fijas, quita antes los canales, los tensores y los nodos que no
+    /// aportan nada. Supone que dentro de la red no hay infinitos ni NaN.
+    pub simplify: bool,
 }
 
 impl Default for EmitOptions {
@@ -190,6 +193,7 @@ impl Default for EmitOptions {
             contract: NumericContract::Ieee754,
             use_mma: false,
             lora_rank: None,
+            simplify: false,
         }
     }
 }

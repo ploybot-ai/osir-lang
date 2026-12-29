@@ -292,7 +292,7 @@ impl Servidor {
             Some(J::Nada) => self.hilos = None,
             _ => {}
         }
-        if let Some(t) = o.txt("target").filter(|t| matches!(*t, "cpu" | "metal" | "cuda" | "ptx" | "wgsl" | "webgpu" | "spirv" | "auto")) {
+        if let Some(t) = o.txt("target").filter(|t| matches!(*t, "cpu" | "metal" | "cuda" | "ptx" | "wgsl" | "webgpu" | "spirv" | "hip" | "auto")) {
             self.ajustes.destino = t.into();
             if t == "auto" {
                 crate::nvidia::install(false);
