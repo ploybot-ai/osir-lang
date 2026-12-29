@@ -65,7 +65,7 @@ p code{font-size:.87em}footer{border-top:1px solid #d5d6cd;padding:24px 0 42px;f
 <p>At dense, unmasked self-attention, the paths split. Each requested query needs a score against every key. The probabilities for that query weight all the values. Dropping a key would change the softmax denominator. Dropping a value would change the weighted sum.</p>
 <p>For two rows out of eight, that leaves 16 of 64 query–key scores. The shared input still needs every row because it feeds the key and value projections. The diagram counts mathematical dependencies. It does not measure runtime.</p>
 <h2 id="reproduce">Ask OSIR to show its work</h2>
-<p>Unpack an <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.1">OSIR 1.0.1 release</a> for macOS or Linux. From its root, run this command.</p>
+<p>Unpack an <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.2.0">OSIR 1.2.0 release</a> for macOS or Linux. From its root, run this command.</p>
 <pre><code>./bin/osirc plan examples/demand.osir</code></pre>
 <p>Look for this line in the plan.</p>
 <pre><code>Q=selected, K=full, V=full (softmax over all keys)</code></pre>

@@ -17,7 +17,7 @@
 <header class="cabecera">
 <div class="identidad">
 <a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
-<span class="version">v1.0.1</span>
+<span class="version">v1.2.0</span>
 </div>
 <button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
 <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
@@ -42,9 +42,9 @@
 </header>
 <main id="contenido">
 <div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Optimize</p><h1>Tensors and graphs</h1><p class="entrada">Contractions, weight formats and row demand.</p></div></div>
-<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a aria-current="page" href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">Matrix contractions and prepared weights</p><p>A declaration generates normal OSIR functions. <code>osirc parse</code> shows the canonical
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a aria-current="page" href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="onnx.html">Importing an ONNX model</a></li><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">Matrix contractions and prepared weights</p><p>A declaration generates normal OSIR functions. <code>osirc parse</code> shows the canonical
 expansion, which is verified, interpreted and compiled through the usual paths. The
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/tensor.osir">full example</a> covers the available formats.</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/tensor.osir">full example</a> covers the available formats.</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> demo v1
 <span class="k">tensor</span> proj = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">768</span>, <span class="n">768</span>), frozen prepare(tile=<span class="n">16</span>), demand(rows), fuse(bias, relu))</code></pre></figure>
 <h2 id="dimensiones-y-salida">Dimensions and output<a aria-label="Link to this section" class="ancla" href="#dimensiones-y-salida">#</a></h2>
@@ -67,7 +67,7 @@ X is indexed directly. The selection applies to this contraction.</li>
 <code>par_for</code>. The bias contains N f32 values.</li></ul>
 <h2 id="demanda-de-filas-en-un-grafo">Row demand in a graph<a aria-label="Link to this section" class="ancla" href="#demanda-de-filas-en-un-grafo">#</a></h2>
 <p>A single selection at the end also reduces the work of the producers.
-The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/demand.osir">runnable example</a> is inspected with
+The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/demand.osir">runnable example</a> is inspected with
 <code>osirc plan examples/demand.osir</code>. <code>osirc parse</code> shows the generated Core code.</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> demo.rows v1
 <span class="k">tensor</span> project = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">4</span>, <span class="n">4</span>), <span class="t">f32</span>)
@@ -113,7 +113,7 @@ the ranges across cores. In graphs without parameters that combine pointwise
 operations and <code>softmax</code>, the compiler can split the rows across workers
 a single time. Reads across rows and <code>gather</code> are excluded.
 A branch with another live consumer keeps its
-storage, as in <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/graph_memory.osir">graph_memory.osir</a>.
+storage, as in <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/graph_memory.osir">graph_memory.osir</a>.
 With <a href="recipes.html#reutilización-de-valores-escalares"><code>reuse(scalars)</code></a>,
 biases and GELU can also take part in groups with shared branches.
 Each <code>bias</code> keeps its own vector. Graph calibration accepts dense or prepared projections, biases,
@@ -142,7 +142,7 @@ The compiler keeps the Core access checks.</p>
 Results and regression control. It only measures
 the small graph of the example, with one head of width 4 and one thread.</p>
 <h2 id="sesgo-de-atención-relativa-con-consultas-seleccionadas">Relative attention bias with selected queries<a aria-label="Link to this section" class="ancla" href="#sesgo-de-atención-relativa-con-consultas-seleccionadas">#</a></h2>
-<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/benchmarks/deberta/relative.osir">Decide example</a>:</p>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/benchmarks/deberta/relative.osir">Decide example</a>:</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">tensor</span> decide_mask = <span class="k">graph</span>(<span class="n">512</span>) {
     mask = relative_bias(x, <span class="n">12</span>, <span class="n">64</span>)
     <span class="k">gather</span>(mask, rows)
@@ -196,7 +196,7 @@ The tokens are visible in <code>osirc parse</code> and disappear in C.</p>
 to the number of values. The positions of each half-open interval are
 traversed and repeated entries are also added. A column read
 outside [0,K) traps. Not all bounds are validated in advance.</p>
-<p>Q4G follows <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/llm/gemv.osir">the LLM library</a>. K is a multiple of 256.
+<p>Q4G follows <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/llm/gemv.osir">the LLM library</a>. K is a multiple of 256.
 Per row, each pair of groups of 32 shares 32 bytes of qs, with the first
 group in the low four bits. sc and mn are u8 per group, d and dm f32 per
 superblock of 256. The weight is <code>d * sc * q - dm * mn</code>. xs contains the f32
@@ -241,7 +241,7 @@ libraries on exact binary inputs and alternates the call order.
 To check the emitted paths you can use
 <code>osirc plan --threads=1 examples/optim/quantized_tuning.osir</code>.</p>
 <h2 id="calibración-de-pesos-tipados-en-cpu">Calibration of typed weights on the CPU<a aria-label="Link to this section" class="ancla" href="#calibración-de-pesos-tipados-en-cpu">#</a></h2>
-<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/quantized_tuning.osir">Example with six formats</a>.
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/quantized_tuning.osir">Example with six formats</a>.
 Direct contractions with <code>f16</code>, <code>bf16</code>, <code>quantized&lt;i8&gt;</code>,
 <code>quantized&lt;i8_i8&gt;</code>, <code>quantized&lt;q4g&gt;</code> and <code>quantized&lt;q4g_a8&gt;</code> weights accept
 <code>autotune(algorithms(...),rows(...))</code> to compare thread limits with
@@ -322,7 +322,7 @@ rounds rotating the order are measured. Each value is checked with synthetic dat
 The first two paths compute 128 rows, the third only 8 of those rows.
 The work saving depends on the consumer only needing those 8.</p>
 <h2 id="grupos-y-contribuciones-por-entrada">Groups and per-input contributions<a aria-label="Link to this section" class="ancla" href="#grupos-y-contribuciones-por-entrada">#</a></h2>
-<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/intervencion.osir">intervencion.osir</a>, <code>groups(G)</code> and
+<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/intervencion.osir">intervencion.osir</a>, <code>groups(G)</code> and
 <code>probe(products)</code> are independent options of <code>contract_tensor</code> with <code>f32</code>
 weights. They accept <code>demand(rows)</code> and <code>fuse(bias, relu)</code>. Each one appears at
 most once.</p>
@@ -341,7 +341,7 @@ Slice accesses are checked and the output must be disjoint.
 Adding these products outside the kernel can change the rounding.
 The main function does not call the probe. Without the option it is not generated.</li></ul>
 <h2 id="algoritmos-declarativos">Declarative algorithms<a aria-label="Link to this section" class="ancla" href="#algoritmos-declarativos">#</a></h2>
-<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/algorithms.osir">algorithms.osir</a> gathers the following forms.
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/algorithms.osir">algorithms.osir</a> gathers the following forms.
 All of them expand to Core and are verified before generating code.</p>
 <p>To choose an operation, first check what work it avoids with respect to the
 path used today. The per-operation controls
@@ -423,7 +423,7 @@ accesses keep the per-load hint. In particular, for <code>x[idx[j]]</code>
 <code>x[idx[j] + D]</code> is anticipated if it fits in the slice. With random columns
 that address rarely predicts the next read.</p>
 <h3 id="calibrar-contracciones-y-cadenas">Calibrating contractions and chains<a aria-label="Link to this section" class="ancla" href="#calibrar-contracciones-y-cadenas">#</a></h3>
-<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/tune_formats.osir">The formats example</a> compares one and two
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/tune_formats.osir">The formats example</a> compares one and two
 threads with the reference policy through <code>autotune(algorithms(...),rows(...))</code>.
 The calibrator generates inputs for the signatures of <code>f32</code>, <code>f16</code>, <code>bf16</code>,
 <code>quantized&lt;i8&gt;</code>, <code>quantized&lt;i8_i8&gt;</code>, <code>quantized&lt;q4g&gt;</code> and <code>quantized&lt;q4g_a8&gt;</code>.
@@ -550,7 +550,7 @@ library. See the benchmark against the manual policies.</p>
 <span class="k">workload</span> requests { rows(<span class="n">4</span>,<span class="n">256</span>,<span class="n">7</span>,<span class="n">128</span>) }
 <span class="k">pipeline</span> by_threads = <span class="f">dispatch</span>(autotune(threads(<span class="n">1</span>,<span class="n">4</span>,<span class="n">2</span>,<span class="n">4</span>),<span class="k">workload</span>(requests)),one,many)
 <span class="k">pipeline</span> by_cache = <span class="f">dispatch</span>(autotune(l2(<span class="n">131072</span>,<span class="n">524288</span>,<span class="n">131072</span>,<span class="n">262144</span>),<span class="k">workload</span>(requests)),one,many)</code></pre></figure>
-<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/dispatch_budgets.osir">this example</a> each
+<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/dispatch_budgets.osir">this example</a> each
 length is paired with the value the query will have in that call. The
 first axis tries the cutoffs 1 and 2 of <code>env.cpu_threads</code>. The second
 tries 131072 and 262144 bytes of <code>env.cache_l2_bytes</code>. All axes
@@ -609,7 +609,7 @@ floating-point operation on a shared input can be repeated in one
 or two reads of the single consumer. Equality of lengths and
 disjointness must be proven. With another consumer, an explicit policy or
 a read that cannot be substituted, the temporary is kept.</p>
-<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/spec/tensor.md"><code>spec/tensor.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="advice.html"><span>Previous<b>Advice (advise)</b></span></a><a class="siguiente" href="recipes.html"><span>Next<b>Recipes</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#dimensiones-y-salida">Dimensions and output</a></li><li class="n2"><a href="#demanda-de-filas-en-un-grafo">Row demand in a graph</a></li><li class="n2"><a href="#sesgo-de-atención-relativa-con-consultas-seleccionadas">Relative attention bias with selected queries</a></li><li class="n2"><a href="#cadenas-y-caché-de-pesos">Chains and weight cache</a></li><li class="n2"><a href="#abi-de-las-contracciones">Contraction ABI</a></li><li class="n3"><a href="#contracciones-directas-en-cpu">Direct contractions on the CPU</a></li><li class="n2"><a href="#calibración-de-pesos-tipados-en-cpu">Calibration of typed weights on the CPU</a></li><li class="n2"><a href="#preparación">Preparation</a></li><li class="n3"><a href="#caché-de-preparación">Preparation cache</a></li><li class="n2"><a href="#margen-y-precarga">Slack and prefetch</a></li><li class="n2"><a href="#reproducción-del-microbenchmark">Reproducing the microbenchmark</a></li><li class="n2"><a href="#grupos-y-contribuciones-por-entrada">Groups and per-input contributions</a></li><li class="n2"><a href="#algoritmos-declarativos">Declarative algorithms</a></li><li class="n3"><a href="#prefijos">Prefixes</a></li><li class="n3"><a href="#pesos-estables-y-dispersos">Stable and sparse weights</a></li><li class="n3"><a href="#calibrar-contracciones-y-cadenas">Calibrating contractions and chains</a></li><li class="n3"><a href="#calibrar-distancias-para-ell">Calibrating distances for ELL</a></li><li class="n3"><a href="#actualización-y-selección-en-ejecución">Run-time update and selection</a></li><li class="n3"><a href="#elección-automática-del-corte-entre-ramas-equivalentes">Automatic choice of the cutoff between equivalent branches</a></li><li class="n3"><a href="#recorrido-de-filas-en-cpu">Row traversal on the CPU</a></li></ul></aside></div>
+<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/tensor.md"><code>spec/tensor.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="advice.html"><span>Previous<b>Advice (advise)</b></span></a><a class="siguiente" href="recipes.html"><span>Next<b>Recipes</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#dimensiones-y-salida">Dimensions and output</a></li><li class="n2"><a href="#demanda-de-filas-en-un-grafo">Row demand in a graph</a></li><li class="n2"><a href="#sesgo-de-atención-relativa-con-consultas-seleccionadas">Relative attention bias with selected queries</a></li><li class="n2"><a href="#cadenas-y-caché-de-pesos">Chains and weight cache</a></li><li class="n2"><a href="#abi-de-las-contracciones">Contraction ABI</a></li><li class="n3"><a href="#contracciones-directas-en-cpu">Direct contractions on the CPU</a></li><li class="n2"><a href="#calibración-de-pesos-tipados-en-cpu">Calibration of typed weights on the CPU</a></li><li class="n2"><a href="#preparación">Preparation</a></li><li class="n3"><a href="#caché-de-preparación">Preparation cache</a></li><li class="n2"><a href="#margen-y-precarga">Slack and prefetch</a></li><li class="n2"><a href="#reproducción-del-microbenchmark">Reproducing the microbenchmark</a></li><li class="n2"><a href="#grupos-y-contribuciones-por-entrada">Groups and per-input contributions</a></li><li class="n2"><a href="#algoritmos-declarativos">Declarative algorithms</a></li><li class="n3"><a href="#prefijos">Prefixes</a></li><li class="n3"><a href="#pesos-estables-y-dispersos">Stable and sparse weights</a></li><li class="n3"><a href="#calibrar-contracciones-y-cadenas">Calibrating contractions and chains</a></li><li class="n3"><a href="#calibrar-distancias-para-ell">Calibrating distances for ELL</a></li><li class="n3"><a href="#actualización-y-selección-en-ejecución">Run-time update and selection</a></li><li class="n3"><a href="#elección-automática-del-corte-entre-ramas-equivalentes">Automatic choice of the cutoff between equivalent branches</a></li><li class="n3"><a href="#recorrido-de-filas-en-cpu">Row traversal on the CPU</a></li></ul></aside></div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -624,7 +624,7 @@ a read that cannot be substituted, the temporary is kept.</p>
 <a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.1</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/LICENSING.md">Licenses</a></p>
+<p><span class="version">v1.2.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/LICENSING.md">Licenses</a></p>
 <nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
 </div>
 </footer>

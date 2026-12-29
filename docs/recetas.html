@@ -17,7 +17,7 @@
 <header class="cabecera">
 <div class="identidad">
 <a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
-<span class="version">v1.0.1</span>
+<span class="version">v1.2.0</span>
 </div>
 <button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
 <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
@@ -42,12 +42,12 @@
 </header>
 <main id="contenido">
 <div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Optimizar</p><h1>Recetas</h1><p class="entrada">schedule, leyes, estrategias, reutilización y calibración.</p></div></div>
-<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="guia.html">Guía de osirc</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a aria-current="page" href="recetas.html">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="observar.html">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li><li><a href="reparto.html">CPU, GPU y Neural Engine</a></li><li><a href="instrucciones.html">Catálogo de instrucciones</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="entrada-salida.html">Entrada y salida</a></li><li><a href="paquetes.html">Paquetes</a></li><li><a href="docker.html">Producción con Docker</a></li></ul><h2>Diseño</h2><ul><li><a href="arquitectura.html">Por qué OSIR es así</a></li><li><a href="ejemplo.html">Un ejemplo, paso a paso</a></li><li><a href="integracion.html">LLVM, MLIR y otros lenguajes</a></li></ul></nav><article><p class="titulo-original">Recetas reutilizables de optimización</p><p>Una biblioteca <code>.osirlib</code> contiene declaraciones OSIR sin cabecera de módulo.
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="guia.html">Guía de osirc</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a aria-current="page" href="recetas.html">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="observar.html">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li><li><a href="reparto.html">CPU, GPU y Neural Engine</a></li><li><a href="instrucciones.html">Catálogo de instrucciones</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="onnx.html">Importar un modelo ONNX</a></li><li><a href="entrada-salida.html">Entrada y salida</a></li><li><a href="paquetes.html">Paquetes</a></li><li><a href="docker.html">Producción con Docker</a></li></ul><h2>Diseño</h2><ul><li><a href="arquitectura.html">Por qué OSIR es así</a></li><li><a href="ejemplo.html">Un ejemplo, paso a paso</a></li><li><a href="integracion.html">LLVM, MLIR y otros lenguajes</a></li></ul></nav><article><p class="titulo-original">Recetas reutilizables de optimización</p><p>Una biblioteca <code>.osirlib</code> contiene declaraciones OSIR sin cabecera de módulo.
 <code>--recipes=FICHERO</code> las incorpora antes del cuerpo del programa. Admite varias
 separadas por comas, <code>--recipes=A,B</code>, y las une en ese orden: B puede usar los
 nombres de A. Los nombres se resuelven en orden de declaración. El perfil de CPU
 incluye el contenido de todos los ficheros en su clave.</p>
-<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/attention.osirlib">biblioteca de atención</a> se utiliza así en
+<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/attention.osirlib">biblioteca de atención</a> se utiliza así en
 Decide.</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> demo.relative v1
 <span class="k">specialize</span> db_attention_sme = disentangled(<span class="n">12</span>,<span class="n">64</span>,<span class="n">512</span>)</code></pre></figure>
@@ -56,7 +56,7 @@ Decide.</p>
 <span class="f">osirc</span> tune-cpu <span class="t">--function</span>=batch_dot_f32 <span class="t">--threads</span>=4 <span class="t">--shapes</span>=64x65536 examples/recipes.osir <span class="t">-o</span> rows.profile
 <span class="f">osirc</span> build-lib <span class="t">--threads</span>=4 <span class="t">--cpu-profile</span>=rows.profile examples/recipes.osir <span class="t">-o</span> librows.so</code></pre></figure>
 <h2 id="construcciones">Construcciones<a aria-label="Enlace a esta sección" class="ancla" href="#construcciones">#</a></h2>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/recipes.osir">ejemplo completo</a> combina las diez construcciones.</p>
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/recipes.osir">ejemplo completo</a> combina las diez construcciones.</p>
 <ol>
 <li><code>schedule</code> agrupa opciones. <code>tile(M,N,K)</code> pide bloques de GEMM de hasta
 128 filas, 256 columnas (múltiplo de 16) y profundidad 512. El micronúcleo
@@ -121,7 +121,7 @@ se ignora entero si algún valor no está en su lista o si cambian el equipo o e
 <li>Límites: 64 constantes por módulo, y un perfil de constantes no se combina con uno de filas o de
 grafos en la misma compilación.</li></ul>
 <p><code>lib/texto/calibra.osir</code> es un banco completo, para <code>texto_posiciones</code>. Sin banco, con el programa
-entero y su carga, estas constantes las elige <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/spec/optimize.md"><code>osirc optimize</code></a>.</p>
+entero y su carga, estas constantes las elige <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/optimize.md"><code>osirc optimize</code></a>.</p>
 <h2 id="etapas-y-reglas-de-grafo">Etapas y reglas de grafo<a aria-label="Enlace a esta sección" class="ancla" href="#etapas-y-reglas-de-grafo">#</a></h2>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">stage</span> residual(a,b) = add(a, relu(b))
 <span class="k">stage</span> block(a,b) = residual(a, residual(a,b))
@@ -139,7 +139,7 @@ Se aceptan hasta 32 niveles sintácticos y 1.024 operaciones expandidas por
 expresión. La expansión precede a la verificación de anchos y a la propagación
 de demanda, de modo que K y V siguen leyendo todas las filas en atención.</p>
 <h2 id="reglas-verificadas-de-usuario">Reglas verificadas de usuario<a aria-label="Enlace a esta sección" class="ancla" href="#reglas-verificadas-de-usuario">#</a></h2>
-<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/verified.osirlib">biblioteca de ejemplo</a> declara tres
+<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/verified.osirlib">biblioteca de ejemplo</a> declara tres
 transformaciones. Se pueden añadir otras en un fichero de recetas o en el
 propio módulo. Por ejemplo, esta regla evita repetir el mismo softmax cuando
 ambos resultados alimentan una suma.</p>
@@ -188,15 +188,15 @@ idénticas y la misma demanda. <code>reuse(common)</code> las habilita todas.</p
 operaciones comunes y simplificaciones demostradas antes de elegir la
 <a href="#selección-automática-de-temporales-en-cpu">fusión y el reciclaje</a>. Se aplican
 los mismos comandos, exclusiones y prioridades del autor que en esa selección.
-El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/auto_rewrites.osir">ejemplo</a> se inspecciona con
+El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/auto_rewrites.osir">ejemplo</a> se inspecciona con
 <code>osirc plan --threads=4 examples/optim/auto_rewrites.osir</code>.</p>
 <ul>
 <li>Una operación pura sin parámetros puede usar un resultado anterior si
 coinciden operador, entradas en orden, ancho y demanda de filas. Dos
 aplicaciones de una misma proyección, sesgo o normalización con parámetros
 conservan identidades independientes y las posiciones originales de la ABI.</li>
-<li>El compilador incorpora <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/laws.osirlib">laws.osirlib</a> y
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/strategies.osirlib">strategies.osirlib</a> y verifica sus pruebas
+<li>El compilador incorpora <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/laws.osirlib">laws.osirlib</a> y
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/strategies.osirlib">strategies.osirlib</a> y verifica sus pruebas
 en un espacio de nombres privado una vez por proceso. La selección estática ensaya las
 ecuaciones que reducen el número de llamadas del patrón. Son <code>fold_min</code>,
 <code>fold_sum</code>, <code>fold_magnitude</code>, <code>once</code>, <code>square</code> y <code>zero_square</code>. La demostración de
@@ -218,7 +218,7 @@ La decisión estática no garantiza una reducción de latencia en cada forma.</p
 <h3 id="autotune-por-forma-de-grafo-en-cpu">Autotune por forma de grafo en CPU<a aria-label="Enlace a esta sección" class="ancla" href="#autotune-por-forma-de-grafo-en-cpu">#</a></h3>
 <p>Para elegir por forma en el procesador local se indican la función, el
 límite de hilos y las dimensiones de entrada como <code>ancho x filas</code>. El
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/auto_rewrites.osir">programa</a> se escribe sin políticas.</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/auto_rewrites.osir">programa</a> se escribe sin políticas.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">mkdir</span> <span class="t">-p</span> build
 C=target/debug/osirc
 F=examples/optim/auto_rewrites.osir
@@ -239,7 +239,7 @@ el límite de 4096 nodos. Una política explícita, incluso un <code>schedule</c
 vacío o un <code>optimize</code> posterior, excluye el grafo. Las reducciones por
 filas conservan su propio formato y su espacio de búsqueda.</p>
 <p>También se puede medir una secuencia declarada en el módulo. En el
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/graph_memory.osir">ejemplo de memoria</a> una rama puede
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/graph_memory.osir">ejemplo de memoria</a> una rama puede
 ceder su almacenamiento. En la otra todavía se necesita su valor.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>F=examples/optim/graph_memory.osir
 <span class="s">"$C"</span> tune-cpu <span class="t">--function</span>=residual <span class="t">--threads</span>=4 <span class="t">--workload</span>=service <span class="t">--objective</span>=median \
@@ -413,7 +413,7 @@ comparación con memoria y reparto
 y la validación en M4 y Lenovo con WSL2.</p>
 <h3 id="selección-conjunta-y-validación-de-la-biblioteca-de-cpu">Selección conjunta y validación de la biblioteca de CPU<a aria-label="Enlace a esta sección" class="ancla" href="#selección-conjunta-y-validación-de-la-biblioteca-de-cpu">#</a></h3>
 <p>El selector de programa es optativo. Usa la sintaxis de grafos de v1 y
-calibra con el compilador de destino. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/program.osir">ejemplo de dos funciones</a>
+calibra con el compilador de destino. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/program.osir">ejemplo de dos funciones</a>
 normaliza cada fila, aplica una activación residual y obtiene probabilidades.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>C=target/debug/osirc
 F=examples/optim/program.osir
@@ -506,7 +506,7 @@ tiempos que recibe del banco.</p>
 <h2 id="leyes-verificables-en-bibliotecas-osir">Leyes verificables en bibliotecas OSIR<a aria-label="Enlace a esta sección" class="ancla" href="#leyes-verificables-en-bibliotecas-osir">#</a></h2>
 <p>Una biblioteca puede declarar una identidad, usarla como paso de otra prueba
 y elegir qué transformaciones ejecutar. Por ejemplo, en
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/laws.osirlib"><code>laws.osirlib</code></a>:</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/laws.osirlib"><code>laws.osirlib</code></a>:</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">law</span> distribute_relu = relu(minimum(a,b)) -&gt; minimum(relu(a),relu(b)) <span class="k">by</span> lattice
 <span class="k">law</span> once_positive = relu(relu(a)) -&gt; relu(a) <span class="k">by</span> signs
 <span class="k">law</span> positive_min = relu(minimum(relu(a),relu(b))) -&gt; minimum(relu(a),relu(b))
@@ -563,8 +563,8 @@ las ecuaciones de <code>law</code>. <code>relative_attention -&gt; tiled_attenti
 su validación específica. Añadir nuevos operadores básicos o métodos de
 demostración requiere ampliar el compilador.</p>
 <h2 id="estrategias-reutilizables">Estrategias reutilizables<a aria-label="Enlace a esta sección" class="ancla" href="#estrategias-reutilizables">#</a></h2>
-<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/strategies.osirlib">biblioteca de estrategias</a> separa las
-leyes demostradas, la búsqueda y la medición. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/strategies.osir">ejemplo</a>
+<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/strategies.osirlib">biblioteca de estrategias</a> separa las
+leyes demostradas, la búsqueda y la medición. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/strategies.osir">ejemplo</a>
 usa la misma expresión con dos políticas.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> advise <span class="t">--recipes</span>=lib/optim/strategies.osirlib examples/optim/strategies.osir
 <span class="f">osirc</span> plan <span class="t">--threads</span>=4 <span class="t">--recipes</span>=lib/optim/strategies.osirlib examples/optim/strategies.osir</code></pre></figure>
@@ -594,7 +594,7 @@ Se excluyen el asignador, los temporales de una pasada y el resto del
 compilador. No se retienen duplicados. Si otra alternativa no cabe se omite
 y se conserva el mejor estado admitido. Se mantienen los tres límites
 estructurales. Con coste estático no se cronometran núcleos.
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/bounded_search.osir">Ejemplo</a> y
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/bounded_search.osir">Ejemplo</a> y
 controles.</p>
 <p>El coste estático <code>operations</code> minimiza llamadas de grafo y desempata por
 pico de elementos temporales vivos por fila. <code>peak</code> invierte ese orden.
@@ -616,7 +616,7 @@ Se mantienen las comprobaciones y el retorno al original de <code>autotune</code
 resultado hay que dar <a href="#límites-de-calidad">límites de calidad</a>. Las leyes se demuestran por separado. La comparación de
 salidas sintéticas comprueba la implementación y conserva el signo del cero.</p>
 <h3 id="combinar-grafos-intermedios-y-políticas">Combinar grafos intermedios y políticas<a aria-label="Enlace a esta sección" class="ancla" href="#combinar-grafos-intermedios-y-políticas">#</a></h3>
-<p>En <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/tune_budget.osir">tune_budget.osir</a>, añadir
+<p>En <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/tune_budget.osir">tune_budget.osir</a>, añadir
 <code>budget(100,1048576)</code> a una estrategia con <code>saturate</code> limita la búsqueda
 simbólica a 100 ms y 1 MiB de datos retenidos. Ambos argumentos son
 positivos. Los máximos son 60 000 ms y 64 MiB.</p>
@@ -698,17 +698,17 @@ igualdad y los del resultado. Excluye desplazamientos fuera de rango,
 saturación, trampas y lecturas indexadas. <code>plan</code> indica el coste de las
 cadenas elegidas y resume la primera prueba. <code>--no-opt</code> omite esta pasada.
 Las estrategias de grafo se aplican antes, al expandir la receta.</p>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/egraph.osir">ejemplo completo</a> y la
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/egraph.osirlib">biblioteca de ecuaciones</a> se pueden inspeccionar con</p>
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/egraph.osir">ejemplo completo</a> y la
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/egraph.osirlib">biblioteca de ecuaciones</a> se pueden inspeccionar con</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> plan <span class="t">--threads</span>=8 <span class="t">--recipes</span>=lib/optim/egraph.osirlib examples/optim/egraph.osir</code></pre></figure>
 <h2 id="sustituciones-aproximadas">Sustituciones aproximadas<a aria-label="Enlace a esta sección" class="ancla" href="#sustituciones-aproximadas">#</a></h2>
 <p>Una <code>rewrite</code> conserva el resultado y necesita prueba. Cambiar una atención
 completa por una de ventana, quitar una rama o factorizar una matriz da otro
 resultado, y ninguna prueba lo va a autorizar. Eso se declara aparte, con tres
 piezas que se combinan. El compilador no conoce ninguna atención de ventana: el
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/approximate.osirlib">algoritmo</a> y la
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/approximate.osirlib">política</a> son bibliotecas, y el
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/approximate.osir">modelo</a> no cambia.</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/approximate.osirlib">algoritmo</a> y la
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/approximate.osirlib">política</a> son bibliotecas, y el
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/approximate.osir">modelo</a> no cambia.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> plan <span class="t">--recipes</span>=lib/optim/approximate.osirlib,examples/optim/approximate.osirlib examples/optim/approximate.osir</code></pre></figure>
 <h3 id="operaciones-propias">Operaciones propias<a aria-label="Enlace a esta sección" class="ancla" href="#operaciones-propias">#</a></h3>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">specialize</span> window_16 = window_attention(<span class="n">1</span>,<span class="n">1</span>,<span class="n">64</span>,<span class="n">16</span>,<span class="n">16</span>)
@@ -806,7 +806,7 @@ cuando cambia la longitud. Requiere dos o más llamadas y 1 ≤ k ≤ la longitu
 mínima. Si hay prefijo, <code>changed_rows(p)</code> solo se aplica a las filas comunes
 que quedan después. Las filas nuevas siempre se generan. Una repetición
 completa tiene prioridad. Sin <code>prefix_rows</code> se conserva la distribución anterior.
-El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/delta_prefix.osir">ejemplo con prefijo</a> compara el
+El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/delta_prefix.osir">ejemplo con prefijo</a> compara el
 grafo de referencia y dos variantes de <code>delta</code> con longitudes distintas.</p>
 <p><code>suffix_rows(k)</code> conserva las últimas k filas entre llamadas consecutivas,
 alineadas por el final aunque cambie la longitud. Requiere al menos dos
@@ -819,7 +819,7 @@ antes. Se exige 1 ≤ p &lt; número de llamadas. No se combina con <code>repeti
 <code>prefix_rows</code>, <code>suffix_rows</code> ni <code>changed_rows</code>. Por ejemplo, <code>rows(8,128,8,128)</code>
 con <code>cycle(2)</code> alterna dos entradas distintas. Estos campos describen el
 banco y no autorizan a omitir ninguna comparación en ejecución.</p>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/sequence_tuning.osir">ejemplo de secuencias</a> incluye
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/sequence_tuning.osir">ejemplo de secuencias</a> incluye
 una edición, un ciclo, la <a href="tensores.html#pesos-estables-y-dispersos">preparación de pesos</a>
 y una <a href="tensores.html#prefijos">suma prefija</a>. El barrido por operación
 compara también despachos por número de filas con ramas equivalentes.</p>
@@ -827,7 +827,7 @@ compara también despachos por número de filas con ramas equivalentes.</p>
 constituyen hipótesis sobre las entradas del programa. La calibración con
 <code>reuse(auto)</code> y carga nombrada añade a las nueve políticas originales la
 fusión escalar sola y con sobrescritura, sin compartir expresiones previamente.
-Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/workload.osir">workload.osir</a>.</p>
+Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/workload.osir">workload.osir</a>.</p>
 <p>En la <a href="tensores.html#calibrar-distancias-para-ell">calibración de ELL</a> se
 mantienen los pesos y las columnas entre llamadas. Por defecto, los
 índices se generan de forma pseudoaleatoria uniforme en <code>[0,K)</code>.
@@ -835,9 +835,9 @@ mantienen los pesos y las columnas entre llamadas. Por defecto, los
 vector aplanado, con <code>1 ≤ S &lt; K</code>. Puede haber columnas repetidas.
 Solo afecta al banco. La función compilada sigue leyendo los índices
 que recibe. Se rechaza <code>column_stride</code> en grafos y <code>selection</code> en ELL.
-El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/prefetch.osir">ejemplo</a> usa tres tamaños de lote.</p>
+El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/prefetch.osir">ejemplo</a> usa tres tamaños de lote.</p>
 <h3 id="calibrar-la-especialización-de-csr-y-la-lectura-anticipada">Calibrar la especialización de CSR y la lectura anticipada<a aria-label="Enlace a esta sección" class="ancla" href="#calibrar-la-especialización-de-csr-y-la-lectura-anticipada">#</a></h3>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/sparse.osir">ejemplo</a> conserva la firma de
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/sparse.osir">ejemplo</a> conserva la firma de
 <code>sparse&lt;csr&gt;</code> con <code>x, w, ptr, idx, y</code>. Una política explícita o seleccionada
 por <code>autotune</code> puede especializar la longitud de las filas y elegir la
 distancia y el vector de una pista de lectura.</p>
@@ -880,7 +880,7 @@ coinciden todas las dependencias. En <code>relative_bias</code> se usa la longit
 <code>scratch</code> y se ignora su contenido, que puede estar sin inicializar.
 La memoria propia permite cambiar los datos en la misma dirección entre
 llamadas. El coste incluye comparar y copiar. Conviene medir también la
-carga sin repeticiones. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/reuse_dependencies.osir">Ejemplo</a>.</p>
+carga sin repeticiones. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/reuse_dependencies.osir">Ejemplo</a>.</p>
 <h3 id="datos-residentes-y-reparto-de-mapas">Datos residentes y reparto de mapas<a aria-label="Enlace a esta sección" class="ancla" href="#datos-residentes-y-reparto-de-mapas">#</a></h3>
 <p>La forma sin tamaño <code>reuse(device)</code> limita la residencia a mapas
 síncronos dentro de la misma llamada. Exige una entrada compartida que se
@@ -894,7 +894,7 @@ dispositivo. La ejecución síncrona termina antes de restaurar los punteros.
 Cada cambio de contenido marca los datos para su próxima subida.
 La contención, el modo por lotes, el modo de copia forzada o un presupuesto
 insuficiente conservan la ruta ordinaria. <code>osir_rt_device_trim()</code> libera la
-entrada. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/reuse_device.osir">reuse_device.osir</a>.</p>
+entrada. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/reuse_device.osir">reuse_device.osir</a>.</p>
 <p><code>device_share(P)</code> solicita del 1 al 100 % del recorrido en GPU. La CPU
 procesa el prefijo y la GPU recibe el sufijo entero de cada mapa apto.
 Con <code>device_share(0)</code> la función se queda en la CPU: sus bucles no
@@ -903,9 +903,9 @@ Sin ella, una función que abre varios bucles lee la variable una vez, y
 una que abre uno solo, en cada llamada.
 Conviene, junto con <code>parallel(1)</code>, en los núcleos pequeños que ya se
 llaman desde varios hilos, como los de
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/llm/cuantiza.osir">cuantiza.osir</a>.
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/llm/cuantiza.osir">cuantiza.osir</a>.
 Un fallo del dispositivo se recupera en CPU. Se respeta la selección
-externa <code>OSIR_GPU_PERCENT</code>. En <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/tune_devices.osir">tune_devices.osir</a>
+externa <code>OSIR_GPU_PERCENT</code>. En <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/tune_devices.osir">tune_devices.osir</a>
 se compara la CPU con 50 % y 100 % de GPU.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> plan <span class="t">--target</span>=auto <span class="t">--threads</span>=4 examples/tune_devices.osir
 <span class="f">osirc</span> build-lib <span class="t">--target</span>=auto <span class="t">--threads</span>=4 examples/tune_devices.osir <span class="t">-o</span> /tmp/libtest.so
@@ -913,7 +913,7 @@ se compara la CPU con 50 % y 100 % de GPU.</p>
 <h4 id="instrucciones-de-matrices-de-la-gpu-mma">Instrucciones de matrices de la GPU: <code>mma</code><a aria-label="Enlace a esta sección" class="ancla" href="#instrucciones-de-matrices-de-la-gpu-mma">#</a></h4>
 <p><code>mma(auto)</code> pide que los productos de matrices de la función se hagan por teselas con las instrucciones <code>mma</code> de una GPU de
 NVIDIA o con las matrices de 8 × 8 de una de Apple. No cambia el programa ni lo que se genera para la CPU, y sin la opción no
-cambia ningún kernel. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/tensor_cores.osir">tensor_cores.osir</a>. Lo que sigue es para NVIDIA; lo de Apple está
+cambia ningún kernel. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/tensor_cores.osir">tensor_cores.osir</a>. Lo que sigue es para NVIDIA; lo de Apple está
 <a href="#mma-en-una-gpu-de-apple">al final</a>.</p>
 <p>Vale para un <code>par_for</code> que calcula <code>y[t·n + o]</code> sumando, con <code>fold</code>, productos de un factor que depende de <code>o</code> (los pesos) por
 otro que depende de <code>t</code> (la entrada). Puede haber un <code>fold</code> de grupos por fuera y cualquier cálculo alrededor de la suma. Los
@@ -931,14 +931,14 @@ el cuerpo tiene una operación que puede atrapar y que la tesela no haría, el p
 <p>Si el cuerpo divide la fila <code>t</code> por un número de fuera <code>b</code> (<code>t / b</code>, <code>t mod b</code>), los pesos pueden cambiar cada <code>b</code> filas: es un
 <strong>lote</strong>, y ninguna tesela mezcla dos. Los pesos pueden estar guardados por filas o por columnas. Por columnas, cada lectura de
 16 bytes sirve a varias filas de pesos, y la tesela lleva un múltiplo de ellas. Véase
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/llm/trozos.osir">trozos.osir</a>, la atención en una función por etapa.</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/llm/trozos.osir">trozos.osir</a>, la atención en una función por etapa.</p>
 <p>Con <code>mma(…)</code> también se reparten los <code>par_for</code> que escriben <strong>filas de ancho fijo</strong>: los que sacan su sitio con <code>e / W</code> y <code>e mod W</code>,
 con <code>W</code> un número escrito, una potencia de dos entre 32 y 4096 más hasta cuatro columnas sueltas. Cada fila va en un warp, que
 calcula de una vez todas sus columnas: los <code>fold</code> del cuerpo se reparten entre sus 32 hilos (el que va
 dentro de otro ya repartido, no) y lo que sirve a varias columnas se hace una sola vez. Si además hay sumas <code>f32&lt;approx&gt;</code> de productos de f16 dentro de un <code>theta_while</code>, van 16 filas por warp y
 esas sumas salen de las instrucciones <code>mma</code>, también cuando los factores de una son el resultado de otra. Así un solo bucle
 puntúa, saca el exponencial y suma los valores sin escribir nada intermedio, y con las columnas sueltas deja además el máximo y
-la suma de cada fila. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/llm/pasada.osir">pasada.osir</a>.</p>
+la suma de cada fila. Véase <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/llm/pasada.osir">pasada.osir</a>.</p>
 <p>Las reglas numéricas son las de los productos. Un <code>fold</code> solo cambia de orden si es de enteros <code>wrap</code>, de máximos o mínimos, o
 tiene permiso para ello (<code>reassoc</code>, <code>approx</code>), y un NaN llega al resultado igual que en la CPU. Lo que no se sabe repartir va
 elemento a elemento, y <code>osirc plan</code> dice por qué: una cuenta que puede atrapar, un índice que resta y podría dar la vuelta o
@@ -1013,7 +1013,7 @@ sigue como sin la opción: enteros, lotes, varios <code>fold</code>. Las formas 
 dos. Ese orden no es el de un <code>fold</code> sin la opción, así que ponerla o quitarla cambia el último bit. Las teselas con algún número tan pequeño que haya duda se
 repiten elemento a elemento, en el mismo orden; con un subnormal de verdad, en la CPU. <code>simdgroup_multiply_accumulate</code> suma en cadena y con <code>fma</code>, pero Apple no
 lo documenta: está comprobado en un M4 (orden_matrices.m), y en otro chip lo diría
-<code>metal_matrix_products_give_the_same_bits_with_any_number_of_rows</code>. Ejemplo: los productos <code>_m</code> de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/llm/gguf.osir">gguf.osir</a>.</p>
+<code>metal_matrix_products_give_the_same_bits_with_any_number_of_rows</code>. Ejemplo: los productos <code>_m</code> de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/llm/gguf.osir">gguf.osir</a>.</p>
 <p>El ajuste del reparto requiere un objetivo temporal y una alternativa
 explícita con <code>device_share</code>. Para guardar la decisión se requiere una
 comparación completa. La clave incluye el dispositivo y su controlador,
@@ -1047,9 +1047,9 @@ La biblioteca final conserva la política ganadora y no exporta funciones de
 reinicio. La referencia sin caché siempre compite. El autor debe escoger
 una carga representativa. Un cambio en la distribución de las entradas
 puede requerir volver a calibrar.</p>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/delta_workload.osir">ejemplo</a> se comprueba con
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/delta_workload.osir">ejemplo</a> se comprueba con
 <code>python3 benchmarks/delta_workload.py --osirc target/debug/osirc</code>.
-Para comparar las políticas por separado, usa el <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/delta_policies.osir">banco de cambios por
+Para comparar las políticas por separado, usa el <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/delta_policies.osir">banco de cambios por
 fila</a> y sus controles medidos.
 Prueba <code>delta(rows)</code> si hay coincidencias dispersas, <code>delta(append)</code> si
 se conserva el principio y <code>delta(edits)</code> si se desplaza el final. Incluye
@@ -1171,13 +1171,13 @@ El orden de K sigue siendo el del producto original por bloques.</p>
 <p>Las cadenas fusionadas, AMX y los bucles que no se convierten a GEMM
 mantienen sus rutas habituales. Esta opción es estática y no se combina
 con las variantes de filas, <code>autotune</code> o <code>tiled_attention</code>. Los perfiles
-de <code>tune-cpu</code> conservan sus identificadores. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/gemm_shapes.osir">ejemplo ejecutable</a>
+de <code>tune-cpu</code> conservan sus identificadores. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/gemm_shapes.osir">ejemplo ejecutable</a>
 admite tamaños dinámicos. Para una elección local se puede generar un
 fuente con tiles_cpu.py.</p>
 <h3 id="selección-automática-de-temporales-en-cpu">Selección automática de temporales en CPU<a aria-label="Enlace a esta sección" class="ancla" href="#selección-automática-de-temporales-en-cpu">#</a></h3>
 <p>En un <code>graph</code> f32 sin política, <code>osirc</code> decide al compilar si conviene
 fusionar operaciones puntuales y reciclar los temporales restantes.
-El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/auto_temporaries.osir">ejemplo</a> se inspecciona con
+El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/auto_temporaries.osir">ejemplo</a> se inspecciona con
 <code>osirc plan --threads=4 examples/optim/auto_temporaries.osir</code>.</p>
 <ol>
 <li>La expansión ordinaria ya une epílogos unarios. Tras propagar la demanda,
@@ -1263,7 +1263,7 @@ llamadas fuera de capacidad ejecutan el cálculo original sin consultar
 ni actualizar la caché. Las políticas se pueden incluir
 en <code>autotune(algorithms(...),workload(...))</code> para secuencias con parámetros
 estables. La calibración sintética no representa cambios de pesos.
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/reuse_parameters.osir">Ejemplo</a> y mediciones.</p>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/reuse_parameters.osir">Ejemplo</a> y mediciones.</p>
 <p><strong>Dependencias entre filas.</strong> En grafos con <code>attention</code> se admite
 <code>reuse(memo,L)</code> o <code>reuse(memo,L,P)</code> con <code>output</code> del mismo ancho. Se exige
 igualdad de toda la llamada, incluidas todas las claves y valores. Un cambio
@@ -1279,7 +1279,7 @@ salida. Las cuatro copias reservan 16L bytes y 168 bytes de control por
 función e hilo. Una llamada vacía o fuera de capacidad sigue el original.
 Esta excepción corresponde únicamente a la expansión cerrada de
 <code>relative_bias</code>. Se mantienen los requisitos de memoria y alias de su ABI.
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/attention_memo.osir">Ejemplo</a> y
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/attention_memo.osir">Ejemplo</a> y
 control de cambios y coste.</p>
 <h3 id="sobrescritura-de-temporales-privados">Sobrescritura de temporales privados<a aria-label="Enlace a esta sección" class="ancla" href="#sobrescritura-de-temporales-privados">#</a></h3>
 <p><code>schedule compact { reuse(inplace) }</code> incluye el reciclaje local de
@@ -1356,7 +1356,7 @@ desbordamiento. El límite N sigue siendo de retención por hilo para el
 conjunto. El runtime conserva como máximo un bloque inactivo del conjunto,
 incluso al devolver varios grupos al terminar una llamada. La memoria viva
 durante la ejecución puede superar N. También participa en la
-<a href="#autotune-por-forma-de-grafo-en-cpu">calibración de grafos sin política</a>. Véanse <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/reuse_workspaces.osir">ejemplo</a>
+<a href="#autotune-por-forma-de-grafo-en-cpu">calibración de grafos sin política</a>. Véanse <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/reuse_workspaces.osir">ejemplo</a>
 y mediciones.</p>
 <p><code>reuse(auto,rows(R)[,bytes(N)])</code> prueba el original, <code>reuse(common)</code> y
 esta última política combinada por separado con <code>reuse(scalars)</code>,
@@ -1465,7 +1465,7 @@ tras cambiar la carga, usa un directorio nuevo. Un acierto se indica con
 PK y PQ se preparan como [H, B/16, D, 16]. La tabla de índices u32 tiene
 2L−1 entradas para L filas. El orden de argumentos es Q, K, PK, PQ, índices,
 V, Y y escala f32. Cada slice se pasa con su longitud en elementos.</p>
-<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/relative_tuning.osir">El ejemplo de calibración</a> compara
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/relative_tuning.osir">El ejemplo de calibración</a> compara
 el original con teselas declaradas por el autor mediante
 <code>autotune(algorithms(...),rows(...))</code>. Se permiten alternativas de
 <code>tiled_attention</code> con límite de hilos e intercalado de softmax. Cada L
@@ -1493,7 +1493,7 @@ por la tesela del autor, con los productos automáticos habilitados.</p>
 <div class="tabla"><table><thead><tr><th>Tesela</th><th>Condiciones</th><th>Campo <code>relative_attention</code> del plan</th></tr></thead><tbody>
 <tr><td><code>tile(32,32,K)</code></td><td>SME de 512 bits, D múltiplo de 32 hasta 128 y al menos 32 cubetas</td><td><code>sme_32x32</code></td></tr>
 <tr><td><code>tile(6,16,K)</code></td><td>D múltiplo de 16 hasta 128</td><td><code>vector_6x16</code></td></tr></tbody></table></div>
-<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/attention_vector.osirlib">receta vectorial</a> usa el producto
+<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/attention_vector.osirlib">receta vectorial</a> usa el producto
 FP32 de 6×16, sin extensión de CPU obligatoria. Cada trabajador procesa
 cabezas independientes. Empaqueta K y V, conserva seis filas de puntuaciones
 y recorre la dimensión de reducción completa. K en la tesela no trunca esa
@@ -1510,7 +1510,7 @@ y la reducción de softmax permiten reasociación. Se comprueba la equivalencia
 de decisiones y se informa también de la diferencia de probabilidades.</p>
 <p>Compilación y medición de Decide.</p>
 <h2 id="movimiento-de-escalares-y-reparto-por-rangos">Movimiento de escalares y reparto por rangos<a aria-label="Enlace a esta sección" class="ancla" href="#movimiento-de-escalares-y-reparto-por-rangos">#</a></h2>
-<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/motion.osir">ejemplo ejecutable</a> separa las dos
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/motion.osir">ejemplo ejecutable</a> separa las dos
 políticas. Se pueden combinar en una función con <code>optimize f using nombre</code>.</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> move { hoist(scalars) sink(scalars) rematerialize(scalars) }
 <span class="k">schedule</span> rows { parallel(<span class="n">4</span>) partition(<span class="n">8</span>) group(<span class="n">64</span>) batch(<span class="n">8192</span>) }</code></pre></figure>
@@ -1555,7 +1555,7 @@ desactivadas. Las políticas se pueden combinar con <code>prefetch</code> y plan
 ELL sigue siendo explícita. En CSR se puede <a href="#calibrar-la-especialización-de-csr-y-la-lectura-anticipada">calibrar el recorrido</a>.</p>
 <h2 id="representación-automática-de-bloques-privados">Representación automática de bloques privados<a aria-label="Enlace a esta sección" class="ancla" href="#representación-automática-de-bloques-privados">#</a></h2>
 <p>Un productor puede publicar un vector de posiciones <code>u64</code> y un flujo de bytes
-de longitud variable. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/optim/storage.osir">ejemplo de siete bytes</a>
+de longitud variable. El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/optim/storage.osir">ejemplo de siete bytes</a>
 mantiene ambos resultados y permite cambiar la organización del espacio temporal.</p>
 <figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> compact {
   <span class="k">layout</span>(auto)
@@ -1563,7 +1563,7 @@ mantiene ambos resultados y permite cambiar la organización del espacio tempora
 }
 <span class="k">optimize</span> samples <span class="k">using</span> compact</code></pre></figure>
 <p>Ambas opciones son independientes y se admiten una vez por <code>schedule</code>.
-La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/optim/storage.osirlib">biblioteca de recetas</a> las ofrece como
+La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/optim/storage.osirlib">biblioteca de recetas</a> las ofrece como
 <code>block_layout</code>, <code>block_dictionary</code> y <code>block_storage</code> (ambas). Se pueden
 aplicar al compresor LZ4 existente sin cambiar su interfaz.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">mkdir</span> <span class="t">-p</span> build
@@ -1582,7 +1582,7 @@ hilo o con <code>--ignore-cpu-hints</code>, <code>--baseline</code> o <code>--no
 de representación quedan fuera de la búsqueda de algoritmos de grafos.</p>
 <p>El destino puede conservar su contenido entre vueltas si el productor
 escribe todo el prefijo publicado sin leer ese destino, como en
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/lib/compress/lz4.osir"><code>lz4_encode</code></a>. El compilador sigue el cursor
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/lib/compress/lz4.osir"><code>lz4_encode</code></a>. El compilador sigue el cursor
 de escritura desde cero, comprueba los auxiliares, exige cobertura en
 ambas ramas de cada <code>gamma</code> y demuestra los cursores de <code>theta_while</code>
 por inducción. Un almacén incondicional en <code>p + i</code> con <code>continue = true</code>
@@ -1625,7 +1625,7 @@ conservan la entrada original ni los punteros del llamador. Se expulsan
 primero las entradas menos recientemente usadas antes de reservar. Si
 falla la reserva se mantiene el resultado normal. Cada codificación crea
 una identidad independiente, aunque el puntero o el contenido se repitan.</p>
-<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/runtime/osir_compressed.h">API C</a> aparece en la cabecera generada.</p>
+<p>La <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/runtime/osir_compressed.h">API C</a> aparece en la cabecera generada.</p>
 <ol>
 <li><code>osir_rt_compressed_limit(bytes)</code> permite ajustar el límite global
 durante la ejecución. Reducirlo expulsa de inmediato y cero desactiva
@@ -1666,7 +1666,7 @@ de indexación y reserva, producción y conversión al formato público.
 La reserva puede superar a los datos tocados. El asignador puede conservar
 memoria entre llamadas. Conviene medir la carga real
 antes de elegir la receta, especialmente si casi todos los bloques son únicos.</p>
-<p class="origen">Esta página se genera a partir de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/spec/recipes.md"><code>spec/recipes.md</code></a>.</p><nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="tensores.html"><span>Anterior<b>Tensores y grafos</b></span></a><a class="siguiente" href="escenarios.html"><span>Siguiente<b>Escenarios de despliegue</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#construcciones">Construcciones</a></li><li class="n3"><a href="#constantes-de-una-plantilla-elegidas-midiendo">Constantes de una plantilla elegidas midiendo</a></li><li class="n2"><a href="#etapas-y-reglas-de-grafo">Etapas y reglas de grafo</a></li><li class="n2"><a href="#reglas-verificadas-de-usuario">Reglas verificadas de usuario</a></li><li class="n2"><a href="#operaciones-comunes-y-leyes-automáticas-en-cpu">Operaciones comunes y leyes automáticas en CPU</a></li><li class="n3"><a href="#autotune-por-forma-de-grafo-en-cpu">Autotune por forma de grafo en CPU</a></li><li class="n3"><a href="#selección-conjunta-y-validación-de-la-biblioteca-de-cpu">Selección conjunta y validación de la biblioteca de CPU</a></li><li class="n3"><a href="#selección-entre-implementaciones-completas">Selección entre implementaciones completas</a></li><li class="n2"><a href="#leyes-verificables-en-bibliotecas-osir">Leyes verificables en bibliotecas OSIR</a></li><li class="n2"><a href="#estrategias-reutilizables">Estrategias reutilizables</a></li><li class="n3"><a href="#combinar-grafos-intermedios-y-políticas">Combinar grafos intermedios y políticas</a></li><li class="n2"><a href="#clases-de-equivalencia-y-coste-por-procesador">Clases de equivalencia y coste por procesador</a></li><li class="n2"><a href="#sustituciones-aproximadas">Sustituciones aproximadas</a></li><li class="n3"><a href="#operaciones-propias">Operaciones propias</a></li><li class="n3"><a href="#regla-y-ámbito">Regla y ámbito</a></li><li class="n3"><a href="#límites-de-calidad">Límites de calidad</a></li><li class="n2"><a href="#cargas-para-la-calibración-de-grafos">Cargas para la calibración de grafos</a></li><li class="n3"><a href="#calibrar-la-especialización-de-csr-y-la-lectura-anticipada">Calibrar la especialización de CSR y la lectura anticipada</a></li><li class="n3"><a href="#invalidación-por-dependencias">Invalidación por dependencias</a></li><li class="n3"><a href="#datos-residentes-y-reparto-de-mapas">Datos residentes y reparto de mapas</a></li><li class="n3"><a href="#calibrar-la-reutilización-entre-llamadas">Calibrar la reutilización entre llamadas</a></li><li class="n2"><a href="#búsqueda-de-configuraciones-de-cpu">Búsqueda de configuraciones de CPU</a></li><li class="n3"><a href="#afinidad-según-los-grupos-de-caché-l3">Afinidad según los grupos de caché L3</a></li><li class="n3"><a href="#excepciones-locales-por-forma">Excepciones locales por forma</a></li><li class="n3"><a href="#teselas-por-forma-del-producto">Teselas por forma del producto</a></li><li class="n3"><a href="#selección-automática-de-temporales-en-cpu">Selección automática de temporales en CPU</a></li><li class="n3"><a href="#reutilización-de-memoria-temporal">Reutilización de memoria temporal</a></li><li class="n3"><a href="#reutilización-entre-llamadas-por-filas">Reutilización entre llamadas por filas</a></li><li class="n3"><a href="#sobrescritura-de-temporales-privados">Sobrescritura de temporales privados</a></li><li class="n3"><a href="#reutilización-de-valores-escalares">Reutilización de valores escalares</a></li><li class="n3"><a href="#reutilización-entre-llamadas-y-selección-al-compilar">Reutilización entre llamadas y selección al compilar</a></li><li class="n3"><a href="#objetivos-de-recursos-en-cpu">Objetivos de recursos en CPU</a></li><li class="n3"><a href="#caché-de-decisiones">Caché de decisiones</a></li><li class="n2"><a href="#atención-relativa">Atención relativa</a></li><li class="n2"><a href="#movimiento-de-escalares-y-reparto-por-rangos">Movimiento de escalares y reparto por rangos</a></li><li class="n2"><a href="#representación-automática-de-bloques-privados">Representación automática de bloques privados</a></li><li class="n3"><a href="#conservar-una-codificación-entre-llamadas">Conservar una codificación entre llamadas</a></li></ul></aside></div>
+<p class="origen">Esta página se genera a partir de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/recipes.md"><code>spec/recipes.md</code></a>.</p><nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="tensores.html"><span>Anterior<b>Tensores y grafos</b></span></a><a class="siguiente" href="escenarios.html"><span>Siguiente<b>Escenarios de despliegue</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#construcciones">Construcciones</a></li><li class="n3"><a href="#constantes-de-una-plantilla-elegidas-midiendo">Constantes de una plantilla elegidas midiendo</a></li><li class="n2"><a href="#etapas-y-reglas-de-grafo">Etapas y reglas de grafo</a></li><li class="n2"><a href="#reglas-verificadas-de-usuario">Reglas verificadas de usuario</a></li><li class="n2"><a href="#operaciones-comunes-y-leyes-automáticas-en-cpu">Operaciones comunes y leyes automáticas en CPU</a></li><li class="n3"><a href="#autotune-por-forma-de-grafo-en-cpu">Autotune por forma de grafo en CPU</a></li><li class="n3"><a href="#selección-conjunta-y-validación-de-la-biblioteca-de-cpu">Selección conjunta y validación de la biblioteca de CPU</a></li><li class="n3"><a href="#selección-entre-implementaciones-completas">Selección entre implementaciones completas</a></li><li class="n2"><a href="#leyes-verificables-en-bibliotecas-osir">Leyes verificables en bibliotecas OSIR</a></li><li class="n2"><a href="#estrategias-reutilizables">Estrategias reutilizables</a></li><li class="n3"><a href="#combinar-grafos-intermedios-y-políticas">Combinar grafos intermedios y políticas</a></li><li class="n2"><a href="#clases-de-equivalencia-y-coste-por-procesador">Clases de equivalencia y coste por procesador</a></li><li class="n2"><a href="#sustituciones-aproximadas">Sustituciones aproximadas</a></li><li class="n3"><a href="#operaciones-propias">Operaciones propias</a></li><li class="n3"><a href="#regla-y-ámbito">Regla y ámbito</a></li><li class="n3"><a href="#límites-de-calidad">Límites de calidad</a></li><li class="n2"><a href="#cargas-para-la-calibración-de-grafos">Cargas para la calibración de grafos</a></li><li class="n3"><a href="#calibrar-la-especialización-de-csr-y-la-lectura-anticipada">Calibrar la especialización de CSR y la lectura anticipada</a></li><li class="n3"><a href="#invalidación-por-dependencias">Invalidación por dependencias</a></li><li class="n3"><a href="#datos-residentes-y-reparto-de-mapas">Datos residentes y reparto de mapas</a></li><li class="n3"><a href="#calibrar-la-reutilización-entre-llamadas">Calibrar la reutilización entre llamadas</a></li><li class="n2"><a href="#búsqueda-de-configuraciones-de-cpu">Búsqueda de configuraciones de CPU</a></li><li class="n3"><a href="#afinidad-según-los-grupos-de-caché-l3">Afinidad según los grupos de caché L3</a></li><li class="n3"><a href="#excepciones-locales-por-forma">Excepciones locales por forma</a></li><li class="n3"><a href="#teselas-por-forma-del-producto">Teselas por forma del producto</a></li><li class="n3"><a href="#selección-automática-de-temporales-en-cpu">Selección automática de temporales en CPU</a></li><li class="n3"><a href="#reutilización-de-memoria-temporal">Reutilización de memoria temporal</a></li><li class="n3"><a href="#reutilización-entre-llamadas-por-filas">Reutilización entre llamadas por filas</a></li><li class="n3"><a href="#sobrescritura-de-temporales-privados">Sobrescritura de temporales privados</a></li><li class="n3"><a href="#reutilización-de-valores-escalares">Reutilización de valores escalares</a></li><li class="n3"><a href="#reutilización-entre-llamadas-y-selección-al-compilar">Reutilización entre llamadas y selección al compilar</a></li><li class="n3"><a href="#objetivos-de-recursos-en-cpu">Objetivos de recursos en CPU</a></li><li class="n3"><a href="#caché-de-decisiones">Caché de decisiones</a></li><li class="n2"><a href="#atención-relativa">Atención relativa</a></li><li class="n2"><a href="#movimiento-de-escalares-y-reparto-por-rangos">Movimiento de escalares y reparto por rangos</a></li><li class="n2"><a href="#representación-automática-de-bloques-privados">Representación automática de bloques privados</a></li><li class="n3"><a href="#conservar-una-codificación-entre-llamadas">Conservar una codificación entre llamadas</a></li></ul></aside></div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -1681,7 +1681,7 @@ antes de elegir la receta, especialmente si casi todos los bloques son únicos.<
 <a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.1</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/LICENSING.md">Licencias</a></p>
+<p><span class="version">v1.2.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/LICENSING.md">Licencias</a></p>
 <nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../studio.html">Studio</a> <a href="../por-dentro.html">Por dentro</a> <a href="guia.html">Guía de osirc</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
 </div>
 </footer>

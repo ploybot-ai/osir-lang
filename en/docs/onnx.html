@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Importing an ONNX model · OSIR</title>
+<meta content="Turning a neural network into a module you call from C, Python, Java or Rust." name="description"/>
+<link href="../../docs/onnx.html" hreflang="es" rel="alternate"/>
+<link href="onnx.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.2.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/onnx.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="onnx.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Programs and deployment</p><h1>Importing an ONNX model</h1><p class="entrada">Turning a neural network into a module you call from C, Python, Java or Rust.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a aria-current="page" href="onnx.html">Importing an ONNX model</a></li><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p><code>osirc import-model</code> translates an ONNX graph into an OSIR module that you can read, compile and call from C, Python, Java or Rust. It needs neither ONNX Runtime nor Python.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=auto <span class="t">--contract</span>=reassoc <span class="t">--weights</span>=model.safetensors model.onnx <span class="t">-o</span> model.osir
+<span class="f">osirc</span> build-lib model.osir <span class="t">-o</span> libmodel.so</code></pre></figure>
+<p>On macOS the library is <code>libmodel.dylib</code>. The file <code>model.osir</code> starts with a comment that says which inputs, outputs and weights the function
+<code>onnx_forward</code> expects, in which order and with which shape. <code>build-lib</code> also writes <code>libmodel.h</code> with its declaration in C. Each weight goes where it is first used, which can be
+before an output. <strong>Up to 1.2.0, the comment puts the weights at the end:</strong> in those versions, follow the order in <code>libmodel.h</code>.</p>
+<h2 id="opciones">Options<a aria-label="Link to this section" class="ancla" href="#opciones">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>--shapes=auto</code></td><td>Fixes the shapes that come in the file.</td></tr>
+<tr><td><code>--shapes=x:1x3x224x224,lote:1</code></td><td>Gives the shape of an input or the size of a named dimension.</td></tr>
+<tr><td><code>--contract=ieee754</code></td><td>It is the default. It adds in order, and that is why products and convolutions take much longer.</td></tr>
+<tr><td><code>--contract=reassoc</code></td><td>Allows the sums to be reordered, as the usual ONNX runtimes do.</td></tr>
+<tr><td><code>--weights=FILE</code></td><td>Saves in Safetensors the weights that stay as parameters, with the names in the comment. The small ones go inside the program.</td></tr>
+<tr><td><code>--simplify</code></td><td>First removes what contributes nothing to the output (<a href="#quitar-lo-que-no-aporta-con---simplify">below</a>). Off unless you ask for it.</td></tr></tbody></table></div>
+<p>Without <code>--shapes</code>, a simple graph is imported with open dimensions, and the others ask for them to be fixed.</p>
+<h2 id="llamarlo-desde-python">Calling it from Python<a aria-label="Link to this section" class="ancla" href="#llamarlo-desde-python">#</a></h2>
+<p>With a graph that has an input <code>x</code> of 2 × 4 and an output <code>y</code> of 2 × 3, with its weights inside the program:</p>
+<figure class="codigo" data-lenguaje="python"><pre tabindex="0"><code>import ctypes
+import numpy as np
+
+x = np.array([[1, 2, 3, 4], [-1, 0, 1, 0.5]], np.float32)
+y = np.zeros((2, 3), np.float32)
+lib = ctypes.CDLL("./libmodel.so")
+arg = lambda a: (a.ctypes.data_as(ctypes.c_void_p), ctypes.c_int64(a.size))
+lib.onnx_forward(*arg(x), *arg(y))
+print(y)</code></pre></figure>
+<p>The weights that stay as parameters are passed the same way, each one in the place it has in <code>libmodel.h</code>. In another order, the program may crash. Some are saved already rearranged in panels:
+you have to use the ones in the <code>--weights</code> file and not the ones in the ONNX.</p>
+<h2 id="qué-admite">What it supports<a aria-label="Link to this section" class="ancla" href="#qué-admite">#</a></h2>
+<p>It knows the 209 current <code>ai.onnx</code> operators (opset 30), with the limits in this list. If a model uses something it does not know, the import ends with
+an error that names it and writes no program.</p>
+<ul>
+<li><strong>Shapes.</strong> They are fixed when importing. If an output changes size at run time, as in <code>NonZero</code> or <code>Unique</code>, the maximum is reserved and <code>n_salidas</code> says how much it is.</li>
+<li><strong>Weights.</strong> They have to be inside the <code>.onnx</code>. <code>import-model</code> does not read those stored in another file (<code>external_data</code>).</li>
+<li><strong>Texts.</strong> They have to be known when importing.</li>
+<li><strong>Complex numbers.</strong> They are not supported.</li>
+<li><strong><code>DequantizePacked</code>.</strong> It does not read <code>iq2_xxs</code>, <code>iq2_xs</code>, <code>iq2_s</code>, <code>iq3_xxs</code>, <code>iq3_s</code>, <code>iq1_s</code>, <code>iq1_m</code>, <code>nvfp4</code>, <code>q1_0</code> or <code>q2_0</code>.</li>
+<li><strong><code>Resize</code>.</strong> With <code>align_corners</code> when shrinking it gives a different result in two official cases. <code>roi</code> has to be constant.</li>
+<li><strong><code>MelWeightMatrix</code>.</strong> Its parameters have to be constant.</li>
+<li><strong><code>ImageDecoder</code>.</strong> The size of the image is fixed when importing (<a href="#abrir-imágenes-con-imagedecoder">below</a>).</li>
+<li><strong>Other domains.</strong> <code>ai.onnx.ml</code>, the training operators and <code>com.microsoft</code> are not there.</li></ul>
+<h2 id="quitar-lo-que-no-aporta-con---simplify">Removing what contributes nothing, with <code>--simplify</code><a aria-label="Link to this section" class="ancla" href="#quitar-lo-que-no-aporta-con---simplify">#</a></h2>
+<p>Many published networks carry channels that are useless: during training they ended up with all their weights at zero, and they are still computed.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=auto <span class="t">--contract</span>=reassoc <span class="t">--simplify</span> <span class="t">--weights</span>=model.safetensors model.onnx <span class="t">-o</span> model.osir</code></pre></figure>
+<figure class="codigo" data-lenguaje="text"><pre tabindex="0"><code>Simplificado: fuera 690 canales y 0 nodos (0 repetidos). Los pesos pasan de 2453416 a 1923574 números.</code></pre></figure>
+<p>The message says that 690 channels are out and how many numbers the weights go from and to. It removes four things:</p>
+<ul>
+<li><strong>Channels that always have the same value</strong>, and everything that comes out of them. What they contributed goes to the bias of whoever reads them.</li>
+<li><strong>Channels nobody reads</strong>, because whoever receives them multiplies them by zero.</li>
+<li><strong>Whole tensors that always have the same value.</strong> The message says which nodes computed them: it is usually a branch that learned nothing.</li>
+<li><strong>Repeated nodes</strong>, with the same operation and the same inputs.</li></ul>
+<p>What you need to know before using it:</p>
+<ul>
+<li><strong>It assumes that no infinities or NaNs appear inside the network.</strong> Zero times infinity is NaN, and once that channel is removed the NaN no longer comes out.</li>
+<li><strong>With <code>--contract=ieee754</code></strong> it only removes zeros and the numbers come out the same. The only thing that can change is the sign of a zero.</li>
+<li><strong>With <code>--contract=reassoc</code></strong> it also moves constants to the bias, and the rounding can change.</li>
+<li><strong>The weights change.</strong> Use the <code>--weights</code> file of that same import, not the one from another made without the option.</li>
+<li><strong>It needs <code>--shapes</code></strong>, and it only works for ONNX.</li></ul>
+<p>The inputs and outputs of the model do not change shape. It only looks at weights in <code>f32</code> and at channels in the second dimension, which is where
+convolutions have them. It follows them through <code>Conv</code>, <code>ConvTranspose</code>, <code>BatchNormalization</code>, <code>Concat</code>, <code>Resize</code>, average and maximum pooling and element-wise
+operations. With any other (<code>Reshape</code>, <code>Transpose</code>, <code>MatMul</code>, <code>Shape</code>, a subgraph…) it leaves the channels as they are. In a language model it usually finds
+nothing. In four OCR networks and an M4, three needed between 6 and 10% fewer cycles; in the fourth no clear difference was seen.</p>
+<h2 id="abrir-imágenes-con-imagedecoder">Opening images with <code>ImageDecoder</code><a aria-label="Link to this section" class="ancla" href="#abrir-imágenes-con-imagedecoder">#</a></h2>
+<p>The specification lets each image have any size. Here the shapes are fixed: if the model does not declare the height and width of the output, they are given with their name.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=datos:500000,imagen:480x640x3 model.onnx <span class="t">-o</span> model.osir</code></pre></figure>
+<ul>
+<li><strong>The input</strong> has the size you say, 500,000 bytes in this case. If the file takes less, the rest is zero.</li>
+<li><strong><code>n_salidas</code></strong> gives the real height and width of each image. They are 0 and 0 if it could not be opened. If they are not those of the model, the image is left at zero: you
+always have to look at them, because a black image is a valid result.</li>
+<li><strong>Inside <code>If</code>, <code>Loop</code> or <code>Scan</code></strong> it is not supported, because that notice cannot be given from there. In <code>SequenceMap</code> it is.</li></ul>
+<div class="tabla"><table><thead><tr><th>Format</th><th>What is not opened</th></tr></thead><tbody>
+<tr><td>BMP</td><td>With a JPEG or a PNG inside, or with OS/2 Huffman compression</td></tr>
+<tr><td>PNM</td><td>PFM</td></tr>
+<tr><td>PNG</td><td>Everything is opened; from an animated PNG you get the still image</td></tr>
+<tr><td>JPEG</td><td>Arithmetic coding, lossless, 12 bits and the DNL marker</td></tr>
+<tr><td>WebP</td><td>Animated, unless the first frame takes the whole canvas: that frame is opened</td></tr>
+<tr><td>JPEG 2000</td><td>HTJ2K, packed headers (PPM and PPT), CMYK, more than 4 components or than 16 bits</td></tr>
+<tr><td>TIFF</td><td>BigTIFF, 12 bits, floating point, CIELab, old JPEG (6), old LZW, Zstandard, WebP and predictor 3</td></tr></tbody></table></div>
+<p>In PNG, TIFF and JPEG 2000 with 16 bits per channel the high byte is taken. Transparency is discarded. A truncated file is not opened. From a TIFF with several pages you get the first one, rotated
+according to its orientation tag, and the EXIF orientation of the other formats is not applied. The pixels are those of Pillow, which is what ONNX defines the
+operator with; in lossy JPEG 2000 and in TIFF in YCbCr they can differ by 1.</p>
+<h2 id="modelos-de-lenguaje">Language models<a aria-label="Link to this section" class="ancla" href="#modelos-de-lenguaje">#</a></h2>
+<p>For a Qwen3.5 in ONNX use <code>osir-llm</code>, which has its own reader (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">guide</a>). It takes the weights from the ONNX and does not run the graph. It has to be in
+4 bits in blocks of 32 (<code>MatMulNBits</code>), with <code>config.json</code> and <code>tokenizer.json</code> next to it or in the folder above.</p>
+<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/onnx.md"><code>spec/onnx.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="instructions.html"><span>Previous<b>Instruction catalogue</b></span></a><a class="siguiente" href="io.html"><span>Next<b>Input and output</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#opciones">Options</a></li><li class="n2"><a href="#llamarlo-desde-python">Calling it from Python</a></li><li class="n2"><a href="#qué-admite">What it supports</a></li><li class="n2"><a href="#quitar-lo-que-no-aporta-con---simplify">Removing what contributes nothing, with --simplify</a></li><li class="n2"><a href="#abrir-imágenes-con-imagedecoder">Opening images with ImageDecoder</a></li><li class="n2"><a href="#modelos-de-lenguaje">Language models</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.2.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

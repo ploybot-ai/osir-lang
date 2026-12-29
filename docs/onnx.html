@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Importar un modelo ONNX · OSIR</title>
+<meta content="Convertir una red neuronal en un módulo que se llama desde C, Python, Java o Rust." name="description"/>
+<link href="onnx.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/onnx.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.2.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="../rendimiento.html">Rendimiento</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="onnx.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/onnx.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Programas y despliegue</p><h1>Importar un modelo ONNX</h1><p class="entrada">Convertir una red neuronal en un módulo que se llama desde C, Python, Java o Rust.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="guia.html">Guía de osirc</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="recetas.html">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="observar.html">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li><li><a href="reparto.html">CPU, GPU y Neural Engine</a></li><li><a href="instrucciones.html">Catálogo de instrucciones</a></li></ul><h2>Programas y despliegue</h2><ul><li><a aria-current="page" href="onnx.html">Importar un modelo ONNX</a></li><li><a href="entrada-salida.html">Entrada y salida</a></li><li><a href="paquetes.html">Paquetes</a></li><li><a href="docker.html">Producción con Docker</a></li></ul><h2>Diseño</h2><ul><li><a href="arquitectura.html">Por qué OSIR es así</a></li><li><a href="ejemplo.html">Un ejemplo, paso a paso</a></li><li><a href="integracion.html">LLVM, MLIR y otros lenguajes</a></li></ul></nav><article><p><code>osirc import-model</code> traduce un grafo ONNX a un módulo OSIR que se puede leer, compilar y llamar desde C, Python, Java o Rust. No necesita ONNX Runtime ni Python.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=auto <span class="t">--contract</span>=reassoc <span class="t">--weights</span>=model.safetensors model.onnx <span class="t">-o</span> model.osir
+<span class="f">osirc</span> build-lib model.osir <span class="t">-o</span> libmodel.so</code></pre></figure>
+<p>En macOS la biblioteca es <code>libmodel.dylib</code>. El fichero <code>model.osir</code> empieza con un comentario que dice qué entradas, salidas y pesos espera la función
+<code>onnx_forward</code>, en qué orden y con qué forma. <code>build-lib</code> escribe además <code>libmodel.h</code> con su declaración en C. Cada peso va donde se usa por primera vez, que puede ser
+antes de una salida. <strong>Hasta la 1.2.0, el comentario pone los pesos al final:</strong> en esas versiones, sigue el orden de <code>libmodel.h</code>.</p>
+<h2 id="opciones">Opciones<a aria-label="Enlace a esta sección" class="ancla" href="#opciones">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Opción</th><th>Qué hace</th></tr></thead><tbody>
+<tr><td><code>--shapes=auto</code></td><td>Fija las formas que trae el fichero.</td></tr>
+<tr><td><code>--shapes=x:1x3x224x224,lote:1</code></td><td>Da la forma de una entrada o el tamaño de una dimensión con nombre.</td></tr>
+<tr><td><code>--contract=ieee754</code></td><td>Es el valor por defecto. Suma en orden, y por eso los productos y las convoluciones tardan mucho más.</td></tr>
+<tr><td><code>--contract=reassoc</code></td><td>Permite reordenar las sumas, como hacen los ejecutores de ONNX habituales.</td></tr>
+<tr><td><code>--weights=FICHERO</code></td><td>Guarda en Safetensors los pesos que quedan como parámetros, con los nombres del comentario. Los pequeños van dentro del programa.</td></tr>
+<tr><td><code>--simplify</code></td><td>Quita antes lo que no aporta nada a la salida (<a href="#quitar-lo-que-no-aporta-con---simplify">abajo</a>). Apagada si no se pide.</td></tr></tbody></table></div>
+<p>Sin <code>--shapes</code>, un grafo sencillo se importa con las dimensiones abiertas y los demás piden que se fijen.</p>
+<h2 id="llamarlo-desde-python">Llamarlo desde Python<a aria-label="Enlace a esta sección" class="ancla" href="#llamarlo-desde-python">#</a></h2>
+<p>Con un grafo de una entrada <code>x</code> de 2 × 4 y una salida <code>y</code> de 2 × 3, con sus pesos dentro del programa:</p>
+<figure class="codigo" data-lenguaje="python"><pre tabindex="0"><code>import ctypes
+import numpy as np
+
+x = np.array([[1, 2, 3, 4], [-1, 0, 1, 0.5]], np.float32)
+y = np.zeros((2, 3), np.float32)
+lib = ctypes.CDLL("./libmodel.so")
+arg = lambda a: (a.ctypes.data_as(ctypes.c_void_p), ctypes.c_int64(a.size))
+lib.onnx_forward(*arg(x), *arg(y))
+print(y)</code></pre></figure>
+<p>Los pesos que quedan como parámetros se pasan igual, cada uno en el sitio que tiene en <code>libmodel.h</code>. En otro orden, el programa puede cerrarse. Algunos se guardan ya reordenados en paneles:
+hay que usar los del fichero de <code>--weights</code> y no los del ONNX.</p>
+<h2 id="qué-admite">Qué admite<a aria-label="Enlace a esta sección" class="ancla" href="#qué-admite">#</a></h2>
+<p>Conoce las 209 operaciones vigentes de <code>ai.onnx</code> (opset 30), con los límites de esta lista. Si un modelo usa algo que no se conoce, la importación acaba con
+un error que lo nombra y no escribe ningún programa.</p>
+<ul>
+<li><strong>Formas.</strong> Se fijan al importar. Si una salida cambia de tamaño al ejecutar, como en <code>NonZero</code> o <code>Unique</code>, se reserva el máximo y <code>n_salidas</code> dice cuánto vale.</li>
+<li><strong>Pesos.</strong> Tienen que ir dentro del <code>.onnx</code>. <code>import-model</code> no lee los que se guardan en otro fichero (<code>external_data</code>).</li>
+<li><strong>Textos.</strong> Tienen que conocerse al importar.</li>
+<li><strong>Números complejos.</strong> No se admiten.</li>
+<li><strong><code>DequantizePacked</code>.</strong> No lee <code>iq2_xxs</code>, <code>iq2_xs</code>, <code>iq2_s</code>, <code>iq3_xxs</code>, <code>iq3_s</code>, <code>iq1_s</code>, <code>iq1_m</code>, <code>nvfp4</code>, <code>q1_0</code> ni <code>q2_0</code>.</li>
+<li><strong><code>Resize</code>.</strong> Con <code>align_corners</code> al reducir da otro resultado en dos casos oficiales. <code>roi</code> tiene que ser constante.</li>
+<li><strong><code>MelWeightMatrix</code>.</strong> Sus parámetros tienen que ser constantes.</li>
+<li><strong><code>ImageDecoder</code>.</strong> El tamaño de la imagen se fija al importar (<a href="#abrir-imágenes-con-imagedecoder">abajo</a>).</li>
+<li><strong>Otros dominios.</strong> <code>ai.onnx.ml</code>, las operaciones de entrenamiento y <code>com.microsoft</code> no están.</li></ul>
+<h2 id="quitar-lo-que-no-aporta-con---simplify">Quitar lo que no aporta, con <code>--simplify</code><a aria-label="Enlace a esta sección" class="ancla" href="#quitar-lo-que-no-aporta-con---simplify">#</a></h2>
+<p>Muchas redes publicadas llevan canales que no sirven para nada: al entrenar se quedaron con todos sus pesos a cero, y se siguen calculando.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=auto <span class="t">--contract</span>=reassoc <span class="t">--simplify</span> <span class="t">--weights</span>=model.safetensors model.onnx <span class="t">-o</span> model.osir</code></pre></figure>
+<figure class="codigo" data-lenguaje="text"><pre tabindex="0"><code>Simplificado: fuera 690 canales y 0 nodos (0 repetidos). Los pesos pasan de 2453416 a 1923574 números.</code></pre></figure>
+<p>Quita cuatro cosas:</p>
+<ul>
+<li><strong>Canales que valen siempre lo mismo</strong>, y todo lo que sale de ellos. Lo que aportaban pasa al sesgo de quien los lee.</li>
+<li><strong>Canales que no lee nadie</strong>, porque quien los recibe los multiplica por cero.</li>
+<li><strong>Tensores enteros que valen siempre lo mismo.</strong> El mensaje dice qué nodos los calculaban: suele ser una rama que no aprendió nada.</li>
+<li><strong>Nodos repetidos</strong>, con la misma operación y las mismas entradas.</li></ul>
+<p>Qué hay que saber antes de usarla:</p>
+<ul>
+<li><strong>Da por hecho que dentro de la red no aparecen infinitos ni NaN.</strong> Cero por infinito es NaN, y al quitar ese canal el NaN ya no sale.</li>
+<li><strong>Con <code>--contract=ieee754</code></strong> solo quita ceros y los números salen iguales. Lo único que puede cambiar es el signo de un cero.</li>
+<li><strong>Con <code>--contract=reassoc</code></strong> pasa también constantes al sesgo, y puede cambiar el redondeo.</li>
+<li><strong>Los pesos cambian.</strong> Usa el fichero de <code>--weights</code> de esa misma importación, no el de otra hecha sin la opción.</li>
+<li><strong>Necesita <code>--shapes</code></strong>, y solo vale para ONNX.</li></ul>
+<p>Las entradas y las salidas del modelo no cambian de forma. Solo mira los pesos en <code>f32</code> y los canales en la segunda dimensión, que es donde los llevan las
+convoluciones. Los sigue por <code>Conv</code>, <code>ConvTranspose</code>, <code>BatchNormalization</code>, <code>Concat</code>, <code>Resize</code>, las medias y los máximos por zonas y las operaciones elemento a
+elemento. Con cualquier otra (<code>Reshape</code>, <code>Transpose</code>, <code>MatMul</code>, <code>Shape</code>, un subgrafo…) deja los canales como están. En un modelo de lenguaje no suele encontrar
+nada. En cuatro redes de OCR y un M4, tres necesitaron entre un 6 y un 10 % menos de ciclos; en la cuarta no se vio diferencia clara.</p>
+<h2 id="abrir-imágenes-con-imagedecoder">Abrir imágenes con <code>ImageDecoder</code><a aria-label="Enlace a esta sección" class="ancla" href="#abrir-imágenes-con-imagedecoder">#</a></h2>
+<p>La especificación deja que cada imagen mida lo que quiera. Aquí las formas son fijas: si el modelo no declara el alto y el ancho de la salida, se dan con su nombre.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> import-model <span class="t">--shapes</span>=datos:500000,imagen:480x640x3 model.onnx <span class="t">-o</span> model.osir</code></pre></figure>
+<ul>
+<li><strong>La entrada</strong> mide lo que se diga, 500.000 bytes en este caso. Si el fichero ocupa menos, el resto va a cero.</li>
+<li><strong><code>n_salidas</code></strong> da el alto y el ancho de verdad de cada imagen. Son 0 y 0 si no se pudo abrir. Si no son los del modelo, la imagen queda a cero: hay que
+mirarlos siempre, porque una imagen negra es un resultado válido.</li>
+<li><strong>Dentro de <code>If</code>, <code>Loop</code> o <code>Scan</code></strong> no se admite, porque desde ahí no se puede dar ese aviso. En <code>SequenceMap</code> sí.</li></ul>
+<div class="tabla"><table><thead><tr><th>Formato</th><th>Qué no se abre</th></tr></thead><tbody>
+<tr><td>BMP</td><td>Con un JPEG o un PNG dentro, o con la compresión Huffman de OS/2</td></tr>
+<tr><td>PNM</td><td>PFM</td></tr>
+<tr><td>PNG</td><td>Todo se abre; de un PNG animado sale la imagen fija</td></tr>
+<tr><td>JPEG</td><td>Codificación aritmética, sin pérdida, 12 bits y el marcador DNL</td></tr>
+<tr><td>WebP</td><td>Animado, salvo que el primer cuadro ocupe todo el lienzo: se abre ese cuadro</td></tr>
+<tr><td>JPEG 2000</td><td>HTJ2K, cabeceras empaquetadas (PPM y PPT), CMYK, más de 4 componentes o de 16 bits</td></tr>
+<tr><td>TIFF</td><td>BigTIFF, 12 bits, coma flotante, CIELab, JPEG antiguo (6), LZW antiguo, Zstandard, WebP y el predictor 3</td></tr></tbody></table></div>
+<p>En PNG, TIFF y JPEG 2000 de 16 bits por canal se toma el byte alto. La transparencia se descarta. Un fichero cortado no se abre. De un TIFF con varias páginas sale la primera, girada
+según su etiqueta de orientación, y la orientación EXIF de los demás formatos no se aplica. Los píxeles son los de Pillow, que es con lo que ONNX define la
+operación; en JPEG 2000 con pérdida y en TIFF en YCbCr pueden diferir en 1.</p>
+<h2 id="modelos-de-lenguaje">Modelos de lenguaje<a aria-label="Enlace a esta sección" class="ancla" href="#modelos-de-lenguaje">#</a></h2>
+<p>Para un Qwen3.5 en ONNX usa <code>osir-llm</code>, que tiene su propio lector (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">guía</a>). Toma los pesos del ONNX y no ejecuta el grafo. Tiene que estar en
+4 bits por bloques de 32 (<code>MatMulNBits</code>), con <code>config.json</code> y <code>tokenizer.json</code> al lado o en la carpeta de encima.</p>
+<p class="origen">Esta página se genera a partir de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/onnx.md"><code>spec/onnx.md</code></a>.</p><nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="instrucciones.html"><span>Anterior<b>Catálogo de instrucciones</b></span></a><a class="siguiente" href="entrada-salida.html"><span>Siguiente<b>Entrada y salida</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#opciones">Opciones</a></li><li class="n2"><a href="#llamarlo-desde-python">Llamarlo desde Python</a></li><li class="n2"><a href="#qué-admite">Qué admite</a></li><li class="n2"><a href="#quitar-lo-que-no-aporta-con---simplify">Quitar lo que no aporta, con --simplify</a></li><li class="n2"><a href="#abrir-imágenes-con-imagedecoder">Abrir imágenes con ImageDecoder</a></li><li class="n2"><a href="#modelos-de-lenguaje">Modelos de lenguaje</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.2.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../studio.html">Studio</a> <a href="../por-dentro.html">Por dentro</a> <a href="guia.html">Guía de osirc</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

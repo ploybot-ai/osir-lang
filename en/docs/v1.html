@@ -17,7 +17,7 @@
 <header class="cabecera">
 <div class="identidad">
 <a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
-<span class="version">v1.0.1</span>
+<span class="version">v1.2.0</span>
 </div>
 <button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
 <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
@@ -42,7 +42,7 @@
 </header>
 <main id="contenido">
 <div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Language</p><h1>What v1 guarantees</h1><p class="entrada">What is stable in version 1 and how it evolves.</p></div></div>
-<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a aria-current="page" href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">OSIR v1 stable grammar</p><p><strong>Closed on December 23, 2026.</strong> The language version appears in
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a aria-current="page" href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="onnx.html">Importing an ONNX model</a></li><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">OSIR v1 stable grammar</p><p><strong>Closed on December 23, 2026.</strong> The language version appears in
 the header of each module, for example <code>module example.points v1</code>.
 The closing fixes the textual syntax and the validity rules of programs.
 The version of the Rust packages, the ABI of each target and the formats
@@ -90,7 +90,7 @@ the complete record is passed. The representation chosen by
 the plan for slices of records is kept. This rule is limited to parameters
 of OSIR functions and does not extend record returns or <code>foreign.call</code>.</p>
 <h2 id="comprobación">Checking<a aria-label="Link to this section" class="ancla" href="#comprobación">#</a></h2>
-<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/grammar_v1.osir">runnable example</a> brings together the four cases.</p>
+<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/examples/grammar_v1.osir">runnable example</a> brings together the four cases.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">cargo</span> build <span class="t">--locked</span> <span class="t">-p</span> osirc
 target/debug/osirc verify examples/grammar_v1.osir
 target/debug/osirc parse examples/grammar_v1.osir
@@ -106,7 +106,7 @@ a new version.</p>
 <p>The closing report
 records the programs and targets checked. The performance goals
 of each model and machine are evaluated in their respective benchmarks.</p>
-<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/spec/osir-v1.md"><code>spec/osir-v1.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="siguiente" href="types.html"><span>Next<b>Types, regions and effects</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#referencias">References</a></li><li class="n2"><a href="#reglas-concretadas-al-cerrar-v1">Rules settled when closing v1</a></li><li class="n2"><a href="#parámetros-de-registro-en-cpu">Record parameters on CPU</a></li><li class="n2"><a href="#comprobación">Checking</a></li><li class="n2"><a href="#evolución">Evolution</a></li></ul></aside></div>
+<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/spec/osir-v1.md"><code>spec/osir-v1.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="siguiente" href="types.html"><span>Next<b>Types, regions and effects</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#referencias">References</a></li><li class="n2"><a href="#reglas-concretadas-al-cerrar-v1">Rules settled when closing v1</a></li><li class="n2"><a href="#parámetros-de-registro-en-cpu">Record parameters on CPU</a></li><li class="n2"><a href="#comprobación">Checking</a></li><li class="n2"><a href="#evolución">Evolution</a></li></ul></aside></div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -121,7 +121,7 @@ of each model and machine are evaluated in their respective benchmarks.</p>
 <a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.1</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/LICENSING.md">Licenses</a></p>
+<p><span class="version">v1.2.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.2.0/LICENSING.md">Licenses</a></p>
 <nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
 </div>
 </footer>
